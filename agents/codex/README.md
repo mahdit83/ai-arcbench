@@ -18,12 +18,12 @@ npm run benchmark -- --agent codex --live --model EXACT_MODEL_ID \
   --output .runs/my-t001-comparison
 ```
 
-The adapter invokes `codex exec --json --full-auto --model EXACT_MODEL_ID -`, passing the task prompt on stdin and running inside the fresh per-run workspace. `--full-auto` applies file edits within a workspace-write sandbox without approval prompts. It records the CLI version, reported token usage and outcome. Keep the model, CLI version, task version, environment and isolation mode fixed when comparing architectures.
+The adapter runs `codex --ask-for-approval never exec --sandbox workspace-write --json --skip-git-repo-check --model EXACT_MODEL_ID -` on current CLIs and uses `--full-auto` on versions that advertise it. It passes the task prompt on stdin inside a fresh per-run workspace with Git metadata stored outside the workspace, and uses `--ephemeral` when available. It records the CLI version, reported token usage and outcome. Keep the model, CLI version, task version, environment and isolation mode fixed when comparing architectures.
 
 ## Known limitations (live-unconfirmed)
 
 - **Observed model is flag-asserted, not telemetry-verified.** Codex `exec --json` does not emit the model id in its events, so the adapter records the requested `--model` as the observed model. This passes the exact-model gate on the assumption that `codex exec` runs exactly the requested model with no background helper. If a future CLI build emits the model in its JSONL, the parser prefers that value. **Confirm on the first real run** that the intended model is used.
-- **Token mapping:** `turn.completed.usage` provides `input_tokens`, `cached_input_tokens` and `output_tokens`. Cache-write tokens and per-run cost are not reported and record as unknown (`null`).
+- **Token mapping:** `turn.completed.usage` reports total input and output. ArcBench subtracts reported cache reads and writes from input to count each category once. Older CLIs may omit cache writes. Missing fields and per-run cost remain unknown (`null`).
 - The documented CLI protocol and fixture behavior were checked offline. Live authentication and provider responses have not been verified by the project.
 
 ## Validate and share results
