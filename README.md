@@ -24,7 +24,7 @@ npm run benchmark -- --agent mock --task all --architecture simple-monolith --mo
 
 A request to "do a contributor run", "help with the benchmark" or "run ArcBench and submit results" asks for the full flow below and authorizes the live run. Get explicit permission to push and open a pull request if the person has yet to authorize publication.
 
-1. **Agent and model.** Use the registered adapter and exact model ID the person requests. Ask for either value if it is missing. Keep both fixed for the whole batch. Run `npm run benchmark -- --list-agents` to see the registered adapters.
+1. **Agent and model.** Use the registered adapter and exact model ID the person requests. If they name no agent, use the adapter for the agent you are and do not default to Claude. Ask for the model ID if it is missing. Keep both fixed for the whole batch. Run `npm run benchmark -- --list-agents` to see the registered adapters. If yours has none, [add it first](agents/README.md#add-another-agent).
 2. **Setup.** Use Node from `.nvmrc` and run `npm ci`. Follow the selected adapter's CLI and authentication instructions in [Agent adapters](agents/README.md). The workspace for each run is built from the task's pinned baseline commit. On a shallow clone, run `git fetch --unshallow` to recover the history.
 3. **Offline checks.** Run the two mock benchmark commands above. Stop and report if a check behaves differently than described.
 4. **Live run.** Tell the person the 54 attempts can take several hours. Set `AGENT_ID` to the selected adapter slug and `MODEL_ID` to the exact model ID. Apply any settings from that adapter's guide. Use the person's GitHub handle and today's date in the seed.
