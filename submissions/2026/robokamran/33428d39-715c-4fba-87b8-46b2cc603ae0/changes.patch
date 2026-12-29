@@ -1,0 +1,20 @@
+diff --git a/architectures/simple-monolith/server.ts b/architectures/simple-monolith/server.ts
+index cd1da4d..ba02197 100644
+--- a/architectures/simple-monolith/server.ts
++++ b/architectures/simple-monolith/server.ts
+@@ -107,6 +107,15 @@ http(async (req, res) => {
+         id, createdAt, description: text(body.description), payerId, participantIds, amount,
+         shares: participantIds.map((memberId, index) => ({ memberId, amount: base + Number(index < remaining) }))
+       };
++      // No await between store.read() and store.save(), so concurrent requests cannot both pass this check.
++      const duplicate = group.expenses.some(expense =>
++        expense.payerId === payerId &&
++        expense.amount === amount &&
++        expense.description.trim() === record.description &&
++        expense.participantIds.length === participantIds.length &&
++        participantIds.every(participantId => expense.participantIds.includes(participantId))
++      );
++      if (duplicate) throw new HttpError(409, 'This expense has already been recorded.');
+       group.expenses.push(record);
+       break;
+     }

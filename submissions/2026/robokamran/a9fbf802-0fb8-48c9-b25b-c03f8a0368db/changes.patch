@@ -1,0 +1,189 @@
+diff --git a/architectures/modular-monolith/modules/balances/index.ts b/architectures/modular-monolith/modules/balances/index.ts
+index 12a890e..657cf6f 100644
+--- a/architectures/modular-monolith/modules/balances/index.ts
++++ b/architectures/modular-monolith/modules/balances/index.ts
+@@ -2,12 +2,12 @@ import type { Expenses } from '../expenses/index.ts';
+ import type { Groups } from '../groups/index.ts';
+ import type { SettlementHistory } from '../settlements/index.ts';
+ 
+-export function balancesModule(groups: Pick<Groups, 'members'>, expenses: Pick<Expenses, 'history'>, settlements: SettlementHistory) {
++export function balancesModule(groups: Pick<Groups, 'members'>, expenses: Pick<Expenses, 'active'>, settlements: SettlementHistory) {
+   return {
+     forGroup(id: string) {
+       const balances = new Map(groups.members(id).map(member => [member.id, 0]));
+       const post = (id: string, amount: number) => balances.set(id, balances.get(id)! + amount);
+-      for (const { payerId, amount, shares } of expenses.history(id)) {
++      for (const { payerId, amount, shares } of expenses.active(id)) {
+         post(payerId, amount);
+         for (const share of shares) post(share.memberId, -share.amount);
+       }
+diff --git a/architectures/modular-monolith/modules/expenses/index.ts b/architectures/modular-monolith/modules/expenses/index.ts
+index b9e400c..44108c9 100644
+--- a/architectures/modular-monolith/modules/expenses/index.ts
++++ b/architectures/modular-monolith/modules/expenses/index.ts
+@@ -4,38 +4,68 @@ import { ModuleError } from '../../errors.ts';
+ import type { State } from '../../state.ts';
+ import type { Groups } from '../groups/index.ts';
+ 
++export type RecordedExpense = Expense & { reversedAt?: string };
++
+ export function expensesModule(store: State['expenses'], groups: Pick<Groups, 'members'>) {
++  const active = (groupId: string) => store.read(groupId).filter(entry => !entry.reversedAt);
++
++  // `others` are the active expenses that count towards the cap alongside this one.
++  function validate(groupId: string, input: Record<string, unknown>, others: RecordedExpense[]) {
++    const members = new Set(groups.members(groupId).map(member => member.id));
++    const { payerId, participantIds: selection, amount } = input;
++    if (typeof payerId !== 'string' || !members.has(payerId)) throw new ModuleError(400, 'Select a member of this group.');
++    if (!Array.isArray(selection) || !selection.length) throw new ModuleError(400, 'Select participants.');
++    const participantIds: string[] = [];
++    for (const id of selection) {
++      if (typeof id !== 'string' || !members.has(id)) throw new ModuleError(400, 'Select a member of this group.');
++      participantIds.push(id);
++    }
++    if (new Set(participantIds).size !== participantIds.length) throw new ModuleError(400, 'Select each participant once.');
++    participantIds.sort();
++
++    if (typeof amount !== 'number' || !Number.isSafeInteger(amount) || amount <= 0 || amount > moneyLimit) {
++      throw new ModuleError(400, 'Enter a positive integer amount within the limit.');
++    }
++    if (others.reduce((sum, entry) => sum + entry.amount, amount) > moneyLimit) {
++      throw new ModuleError(409, 'Group amount limit reached.');
++    }
++    const description = typeof input.description === 'string' ? input.description.trim() : '';
++    if (!description || Array.from(description).length > 100) throw new ModuleError(400, 'Enter 1–100 characters.');
++
++    let extra = amount % participantIds.length;
++    const equalShare = (amount - extra) / participantIds.length;
++    const shares = participantIds.map(memberId => ({ memberId, amount: equalShare + Number(extra-- > 0) }));
++    return { description, payerId, participantIds, amount, shares };
++  }
++
++  function findActive(groupId: string, expenseId: string) {
++    const expense = store.read(groupId).find(entry => entry.id === expenseId);
++    if (!expense) throw new ModuleError(404, 'Expense not found.');
++    if (expense.reversedAt) throw new ModuleError(409, 'Expense has been reversed.');
++    return expense;
++  }
++
++  function update(groupId: string, expense: RecordedExpense) {
++    store.save(groupId, store.read(groupId).map(entry => entry.id === expense.id ? expense : entry));
++    return expense;
++  }
++
+   return {
+     history: store.read,
++    active,
+     record(groupId: string, input: Record<string, unknown>) {
+-      const members = new Set(groups.members(groupId).map(member => member.id));
+-      const history = store.read(groupId);
+-      const { payerId, participantIds: selection, amount } = input;
+-      if (typeof payerId !== 'string' || !members.has(payerId)) throw new ModuleError(400, 'Select a member of this group.');
+-      if (!Array.isArray(selection) || !selection.length) throw new ModuleError(400, 'Select participants.');
+-      const participantIds: string[] = [];
+-      for (const id of selection) {
+-        if (typeof id !== 'string' || !members.has(id)) throw new ModuleError(400, 'Select a member of this group.');
+-        participantIds.push(id);
+-      }
+-      if (new Set(participantIds).size !== participantIds.length) throw new ModuleError(400, 'Select each participant once.');
+-      participantIds.sort();
+-
+-      if (typeof amount !== 'number' || !Number.isSafeInteger(amount) || amount <= 0 || amount > moneyLimit) {
+-        throw new ModuleError(400, 'Enter a positive integer amount within the limit.');
+-      }
+-      if (history.reduce((sum, entry) => sum + entry.amount, amount) > moneyLimit) {
+-        throw new ModuleError(409, 'Group amount limit reached.');
+-      }
+-      const description = typeof input.description === 'string' ? input.description.trim() : '';
+-      if (!description || Array.from(description).length > 100) throw new ModuleError(400, 'Enter 1–100 characters.');
+-
+-      let extra = amount % participantIds.length;
+-      const equalShare = (amount - extra) / participantIds.length;
+-      const shares = participantIds.map(memberId => ({ memberId, amount: equalShare + Number(extra-- > 0) }));
+-      const expense: Expense = { id: randomUUID(), createdAt: new Date().toISOString(), description, payerId, participantIds, amount, shares };
+-      store.save(groupId, [...history, expense]);
++      const fields = validate(groupId, input, active(groupId));
++      const expense: RecordedExpense = { id: randomUUID(), createdAt: new Date().toISOString(), ...fields };
++      store.save(groupId, [...store.read(groupId), expense]);
+       return expense;
++    },
++    replace(groupId: string, expenseId: string, input: Record<string, unknown>) {
++      const { id, createdAt } = findActive(groupId, expenseId);
++      const others = active(groupId).filter(entry => entry.id !== id);
++      return update(groupId, { id, createdAt, ...validate(groupId, input, others) });
++    },
++    reverse(groupId: string, expenseId: string) {
++      return update(groupId, { ...findActive(groupId, expenseId), reversedAt: new Date().toISOString() });
+     }
+   };
+ }
+diff --git a/architectures/modular-monolith/server.ts b/architectures/modular-monolith/server.ts
+index 015bb99..a5a68df 100644
+--- a/architectures/modular-monolith/server.ts
++++ b/architectures/modular-monolith/server.ts
+@@ -1,4 +1,4 @@
+-import { HttpError } from '../../tooling/http.ts';
++import { http, HttpError, json, jsonBody } from '../../tooling/http.ts';
+ import { serveRoutes, type Route } from '../../tooling/routing.ts';
+ import { backendOptions } from '../../tooling/storage.ts';
+ import { balancesModule } from './modules/balances/index.ts';
+@@ -35,14 +35,32 @@ const routes: Route[] = [
+   { method: 'POST', path: '/demo/reset', status: 200, handle: groups.reset }
+ ];
+ 
+-serveRoutes(architecture, routes.map(route => ({
++function asHttp<T>(run: () => T): T {
++  try {
++    return run();
++  } catch (error) {
++    if (error instanceof ModuleError) throw new HttpError(error.status, error.message);
++    throw error;
++  }
++}
++
++const sharedRoutes = serveRoutes(architecture, routes.map(route => ({
+   ...route,
+-  handle(input) {
+-    try {
+-      return route.handle(input);
+-    } catch (error) {
+-      if (error instanceof ModuleError) throw new HttpError(error.status, error.message);
+-      throw error;
++  handle: input => asHttp(() => route.handle(input))
++})));
++
++// The shared router has no PUT or expense ID support, so those two routes are matched here.
++http(async (request, response) => {
++  const pathname = new URL(request.url ?? '/', 'http://localhost').pathname;
++  const [, root, groupId, collection, expenseId, ...rest] = pathname.split('/');
++  if (root === 'groups' && groupId && collection === 'expenses' && expenseId) {
++    if (request.method === 'PUT' && rest.length === 0) {
++      const body = await jsonBody(request);
++      return json(response, 200, asHttp(() => expenses.replace(groupId, expenseId, body)));
++    }
++    if (request.method === 'POST' && rest.length === 1 && rest[0] === 'reverse') {
++      return json(response, 200, asHttp(() => expenses.reverse(groupId, expenseId)));
+     }
+   }
+-}))).listen(port, '127.0.0.1');
++  sharedRoutes.emit('request', request, response);
++}).listen(port, '127.0.0.1');
+diff --git a/architectures/modular-monolith/state.ts b/architectures/modular-monolith/state.ts
+index 7ba937c..a411e26 100644
+--- a/architectures/modular-monolith/state.ts
++++ b/architectures/modular-monolith/state.ts
+@@ -1,11 +1,12 @@
+ import { ModuleError } from './errors.ts';
+ import { demo } from '../../specification/demo.ts';
+ import { openSnapshot } from '../../tooling/storage.ts';
++import type { RecordedExpense } from './modules/expenses/index.ts';
+ 
+-type SnapshotGroup = ReturnType<typeof demo>[number];
++type SnapshotGroup = Omit<ReturnType<typeof demo>[number], 'expenses'> & { expenses: RecordedExpense[] };
+ 
+ export function localState(path: string) {
+-  const snapshot = openSnapshot(path, demo);
++  const snapshot = openSnapshot<SnapshotGroup[]>(path, demo);
+   const missingGroup = () => new ModuleError(404, 'Group not found.');
+ 
+   function read(id: string) {

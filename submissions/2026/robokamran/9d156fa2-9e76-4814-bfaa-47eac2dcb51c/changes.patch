@@ -1,0 +1,19 @@
+diff --git a/architectures/layered/service.ts b/architectures/layered/service.ts
+index 04e880d..ede39c1 100644
+--- a/architectures/layered/service.ts
++++ b/architectures/layered/service.ts
+@@ -109,6 +109,14 @@ export function createService(repository: Repository) {
+           return { memberId, amount: quotient + extra };
+         })
+       };
++      // No await between load and replace, so concurrent requests cannot both pass this check.
++      const duplicate = group.expenses.some(existing =>
++        existing.payerId === payerId &&
++        existing.amount === amount &&
++        existing.description.trim() === expense.description &&
++        existing.participantIds.length === participants.size &&
++        existing.participantIds.every(member => participants.has(member)));
++      if (duplicate) throw new ServiceError('conflict', 'This expense has already been recorded.');
+       repository.replace({ ...group, expenses: [...group.expenses, expense] });
+       return expense;
+     },

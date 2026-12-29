@@ -1,0 +1,54 @@
+diff --git a/architectures/hexagonal/core/application.ts b/architectures/hexagonal/core/application.ts
+index d0a9406..ee23ae2 100644
+--- a/architectures/hexagonal/core/application.ts
++++ b/architectures/hexagonal/core/application.ts
+@@ -1,4 +1,4 @@
+-import { balances, recordingAmount, recordName, Rejection, requireIds } from './ledger.ts';
++import { balances, recordingAmount, recordName, Rejection, requireIds, sameExpense } from './ledger.ts';
+ import type { IdentityPort, LedgerPort, SplitBillPort, StoredGroup } from './ports.ts';
+ 
+ function publicGroup({ id, name, currency, createdAt }: StoredGroup) {
+@@ -47,6 +47,12 @@ export function application(ledger: LedgerPort, identity: IdentityPort): SplitBi
+         throw new Rejection('invalid', 'Select each participant once.');
+       }
+       const amount = recordingAmount(fields.amount, group.expenses);
++      const description = recordName(fields.description);
++      // Duplicate check and write stay atomic only while this method and the ledger port are synchronous.
++      const candidate = { payerId, amount, participantIds, description };
++      if (group.expenses.some(recorded => sameExpense(recorded, candidate))) {
++        throw new Rejection('conflict', 'This expense is already recorded.');
++      }
+       const count = participantIds.length;
+       const quotient = Math.floor(amount / count);
+       const remainder = amount % count;
+@@ -54,7 +60,7 @@ export function application(ledger: LedgerPort, identity: IdentityPort): SplitBi
+         memberId, amount: quotient + (index < remainder ? 1 : 0)
+       }));
+       const expense = {
+-        id: identity.id(), createdAt: identity.now(), description: recordName(fields.description),
++        id: identity.id(), createdAt: identity.now(), description,
+         amount, shares, participantIds, payerId
+       };
+       ledger.update({ ...group, expenses: group.expenses.concat(expense) });
+diff --git a/architectures/hexagonal/core/ledger.ts b/architectures/hexagonal/core/ledger.ts
+index cc58cc6..c57d3a3 100644
+--- a/architectures/hexagonal/core/ledger.ts
++++ b/architectures/hexagonal/core/ledger.ts
+@@ -33,6 +33,17 @@ export function recordingAmount(value: unknown, recorded: readonly { amount: num
+   return value;
+ }
+ 
++type ExpenseIdentity = { payerId: string; amount: number; participantIds: string[]; description: string };
++
++// Both participant lists must be free of repeats, so equal length plus inclusion means equal sets.
++export function sameExpense(left: ExpenseIdentity, right: ExpenseIdentity) {
++  return left.payerId === right.payerId
++    && left.amount === right.amount
++    && left.description.trim() === right.description.trim()
++    && left.participantIds.length === right.participantIds.length
++    && left.participantIds.every(id => right.participantIds.includes(id));
++}
++
+ export function balances(group: StoredGroup): Balance[] {
+   const result = group.members.map(({ id }) => ({ memberId: id, amount: 0 }));
+   const byMember = new Map(result.map(balance => [balance.memberId, balance]));

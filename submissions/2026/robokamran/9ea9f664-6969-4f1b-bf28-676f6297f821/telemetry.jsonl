@@ -1,0 +1,1 @@
+{"type":"result","agent":"claude-code","agentOutcome":"completed","wallMs":18940,"apiMs":18246,"inputTokens":8,"outputTokens":2622,"cacheReadTokens":35012,"cacheWriteTokens":9889,"costUsd":0.0692932,"turns":14,"toolCalls":13,"permissionModeObserved":"acceptEdits","permissionDenials":0,"modelsObserved":["claude-sonnet-5-6"]}

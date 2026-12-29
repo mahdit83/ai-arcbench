@@ -1,0 +1,22 @@
+diff --git a/architectures/modular-monolith/modules/expenses/index.ts b/architectures/modular-monolith/modules/expenses/index.ts
+index b9e400c..61e01a5 100644
+--- a/architectures/modular-monolith/modules/expenses/index.ts
++++ b/architectures/modular-monolith/modules/expenses/index.ts
+@@ -30,6 +30,17 @@ export function expensesModule(store: State['expenses'], groups: Pick<Groups, 'm
+       const description = typeof input.description === 'string' ? input.description.trim() : '';
+       if (!description || Array.from(description).length > 100) throw new ModuleError(400, 'Enter 1–100 characters.');
+ 
++      // No await between reading history and saving, so concurrent requests cannot both pass this check.
++      const selected = new Set(participantIds);
++      const duplicate = history.some(entry =>
++        entry.payerId === payerId &&
++        entry.amount === amount &&
++        entry.description.trim() === description &&
++        entry.participantIds.length === selected.size &&
++        entry.participantIds.every(id => selected.has(id))
++      );
++      if (duplicate) throw new ModuleError(409, 'This expense is already recorded.');
++
+       let extra = amount % participantIds.length;
+       const equalShare = (amount - extra) / participantIds.length;
+       const shares = participantIds.map(memberId => ({ memberId, amount: equalShare + Number(extra-- > 0) }));
