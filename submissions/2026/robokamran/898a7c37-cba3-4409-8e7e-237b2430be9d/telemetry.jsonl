@@ -1,0 +1,1 @@
+{"type":"result","agent":"claude-code","agentOutcome":"completed","wallMs":40754,"apiMs":39998,"inputTokens":8,"outputTokens":5103,"cacheReadTokens":33208,"cacheWriteTokens":11996,"costUsd":0.2047016,"turns":19,"toolCalls":18,"permissionModeObserved":"acceptEdits","permissionDenials":0,"modelsObserved":["claude-opus-5-6"]}

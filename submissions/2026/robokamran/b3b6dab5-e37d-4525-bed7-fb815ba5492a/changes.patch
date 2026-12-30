@@ -1,0 +1,59 @@
+diff --git a/architectures/hexagonal/core/application.ts b/architectures/hexagonal/core/application.ts
+index d0a9406..422212c 100644
+--- a/architectures/hexagonal/core/application.ts
++++ b/architectures/hexagonal/core/application.ts
+@@ -1,4 +1,4 @@
+-import { balances, recordingAmount, recordName, Rejection, requireIds } from './ledger.ts';
++import { balances, recordingAmount, recordName, rejectDuplicateExpense, Rejection, requireIds } from './ledger.ts';
+ import type { IdentityPort, LedgerPort, SplitBillPort, StoredGroup } from './ports.ts';
+ 
+ function publicGroup({ id, name, currency, createdAt }: StoredGroup) {
+@@ -47,6 +47,8 @@ export function application(ledger: LedgerPort, identity: IdentityPort): SplitBi
+         throw new Rejection('invalid', 'Select each participant once.');
+       }
+       const amount = recordingAmount(fields.amount, group.expenses);
++      const description = recordName(fields.description);
++      rejectDuplicateExpense({ payerId, amount, participantIds, description }, group.expenses);
+       const count = participantIds.length;
+       const quotient = Math.floor(amount / count);
+       const remainder = amount % count;
+@@ -54,7 +56,7 @@ export function application(ledger: LedgerPort, identity: IdentityPort): SplitBi
+         memberId, amount: quotient + (index < remainder ? 1 : 0)
+       }));
+       const expense = {
+-        id: identity.id(), createdAt: identity.now(), description: recordName(fields.description),
++        id: identity.id(), createdAt: identity.now(), description,
+         amount, shares, participantIds, payerId
+       };
+       ledger.update({ ...group, expenses: group.expenses.concat(expense) });
+diff --git a/architectures/hexagonal/core/ledger.ts b/architectures/hexagonal/core/ledger.ts
+index cc58cc6..65dcd5d 100644
+--- a/architectures/hexagonal/core/ledger.ts
++++ b/architectures/hexagonal/core/ledger.ts
+@@ -1,4 +1,4 @@
+-import { moneyLimit, type Balance } from '../../../specification/contract.ts';
++import { moneyLimit, type Balance, type Expense } from '../../../specification/contract.ts';
+ import type { StoredGroup } from './ports.ts';
+ 
+ export class Rejection extends Error {
+@@ -33,6 +33,20 @@ export function recordingAmount(value: unknown, recorded: readonly { amount: num
+   return value;
+ }
+ 
++type ExpenseIdentity = Pick<Expense, 'payerId' | 'amount' | 'participantIds' | 'description'>;
++
++export function rejectDuplicateExpense(candidate: ExpenseIdentity, recorded: readonly ExpenseIdentity[]) {
++  const participants = new Set(candidate.participantIds);
++  const description = candidate.description.trim();
++  const duplicate = recorded.some(expense =>
++    expense.payerId === candidate.payerId
++    && expense.amount === candidate.amount
++    && expense.description.trim() === description
++    && expense.participantIds.length === participants.size
++    && expense.participantIds.every(id => participants.has(id)));
++  if (duplicate) throw new Rejection('conflict', 'This expense is already recorded.');
++}
++
+ export function balances(group: StoredGroup): Balance[] {
+   const result = group.members.map(({ id }) => ({ memberId: id, amount: 0 }));
+   const byMember = new Map(result.map(balance => [balance.memberId, balance]));

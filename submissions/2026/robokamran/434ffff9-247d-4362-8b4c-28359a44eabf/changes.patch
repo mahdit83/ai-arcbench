@@ -1,0 +1,38 @@
+diff --git a/architectures/clean/entities/group.ts b/architectures/clean/entities/group.ts
+index 8beb2f2..b6ec413 100644
+--- a/architectures/clean/entities/group.ts
++++ b/architectures/clean/entities/group.ts
+@@ -59,6 +59,17 @@ export function balancesFor(ledger: Ledger) {
+   return amounts;
+ }
+ 
++type ExpenseIdentity = Pick<Expense, 'payerId' | 'amount' | 'participantIds' | 'description'>;
++
++// Participant IDs are unique within an expense, so equal size plus inclusion means equal sets.
++function isSameExpense(a: ExpenseIdentity, b: ExpenseIdentity) {
++  return a.payerId === b.payerId
++    && a.amount === b.amount
++    && a.description.trim() === b.description.trim()
++    && a.participantIds.length === b.participantIds.length
++    && a.participantIds.every(id => b.participantIds.includes(id));
++}
++
+ export function defineExpense(ledger: Ledger, input: Record<string, unknown>, identity: Pick<Expense, 'id' | 'createdAt'>): Expense {
+   const payerId = groupMember(ledger, input.payerId);
+   if (!Array.isArray(input.participantIds) || !input.participantIds.length) {
+@@ -69,9 +80,14 @@ export function defineExpense(ledger: Ledger, input: Record<string, unknown>, id
+     throw new RuleError('invalid', 'Select each participant once.');
+   }
+   const amount = amountWithRoom(input.amount, ledger.expenses);
++  const description = label(input.description);
++  const candidate = { payerId, amount, participantIds, description };
++  if (ledger.expenses.some(expense => isSameExpense(expense, candidate))) {
++    throw new RuleError('conflict', 'This expense has already been recorded.');
++  }
+   const size = participantIds.length;
+   return {
+-    ...identity, description: label(input.description), payerId, participantIds, amount,
++    ...identity, description, payerId, participantIds, amount,
+     shares: participantIds.map((memberId, index) => ({
+       memberId, amount: Math.floor((amount + size - 1 - index) / size)
+     }))

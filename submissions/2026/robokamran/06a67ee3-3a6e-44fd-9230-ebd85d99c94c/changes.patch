@@ -1,0 +1,81 @@
+diff --git a/architectures/vertical-slice/features/add-expense.ts b/architectures/vertical-slice/features/add-expense.ts
+index 5701e16..5a490b0 100644
+--- a/architectures/vertical-slice/features/add-expense.ts
++++ b/architectures/vertical-slice/features/add-expense.ts
+@@ -4,6 +4,56 @@ import { HttpError } from '../../../tooling/http.ts';
+ import type { Route } from '../../../tooling/routing.ts';
+ import { requiredLabel, type Data } from '../data.ts';
+ 
++type Percentages = NonNullable<Expense['percentages']>;
++
++const totalBasisPoints = 10_000;
++
++// Returns one entry per participant, in the order of participantIds.
++function parsePercentages(value: unknown, participantIds: string[]): Percentages {
++  if (!Array.isArray(value) || value.length !== participantIds.length) {
++    throw new HttpError(400, 'Enter one percentage per participant.');
++  }
++  const weights = new Map<unknown, number>();
++  let total = 0;
++  for (const entry of value as unknown[]) {
++    if (!entry || typeof entry !== 'object') throw new HttpError(400, 'Enter one percentage per participant.');
++    const { memberId, basisPoints } = entry as Record<string, unknown>;
++    if (typeof basisPoints !== 'number' || !Number.isSafeInteger(basisPoints) || basisPoints < 1) {
++      throw new HttpError(400, 'Enter percentages as positive integer basis points.');
++    }
++    weights.set(memberId, basisPoints);
++    total += basisPoints;
++  }
++  if (total !== totalBasisPoints) throw new HttpError(400, 'Percentages must add up to 10,000 basis points.');
++  return participantIds.map(memberId => {
++    const basisPoints = weights.get(memberId);
++    // Lengths match, so any duplicate or unknown member leaves a participant without a weight.
++    if (basisPoints === undefined) throw new HttpError(400, 'Enter one percentage per participant.');
++    return { memberId, basisPoints };
++  });
++}
++
++function equalShares(amount: number, participantIds: string[]): Expense['shares'] {
++  const whole = Math.trunc(amount / participantIds.length);
++  const remainder = amount - whole * participantIds.length;
++  return participantIds.map((memberId, index) => ({ memberId, amount: index < remainder ? whole + 1 : whole }));
++}
++
++// Largest-remainder allocation. Percentages are sorted by member ID, so the stable sort breaks ties by ID.
++function percentageShares(amount: number, percentages: Percentages): Expense['shares'] {
++  const divisor = BigInt(totalBasisPoints);
++  const allocations = percentages.map(({ memberId, basisPoints }) => {
++    // The product can exceed Number.MAX_SAFE_INTEGER.
++    const product = BigInt(amount) * BigInt(basisPoints);
++    return { share: { memberId, amount: Number(product / divisor) }, remainder: Number(product % divisor) };
++  });
++  const leftover = amount - allocations.reduce((total, { share }) => total + share.amount, 0);
++  for (const { share } of allocations.toSorted((a, b) => b.remainder - a.remainder).slice(0, leftover)) {
++    share.amount += 1;
++  }
++  return allocations.map(({ share }) => share);
++}
++
+ export function addExpense(data: Data): Route {
+   return {
+     method: 'POST', path: '/groups/:groupId/expenses', status: 201, parseBody: true,
+@@ -23,15 +73,16 @@ export function addExpense(data: Data): Route {
+       if (typeof amount !== 'number' || !Number.isSafeInteger(amount) || amount < 1 || amount > moneyLimit) {
+         throw new HttpError(400, 'Enter a positive integer amount within the limit.');
+       }
++      const percentages = body.percentages === undefined ? undefined : parsePercentages(body.percentages, participantIds);
+       if (group.expenses.reduce((total, expense) => total + expense.amount, amount) > moneyLimit) {
+         throw new HttpError(409, 'Group amount limit reached.');
+       }
+-      const whole = Math.trunc(amount / participantIds.length);
+-      const remainder = amount - whole * participantIds.length;
+       const expense: Expense = {
+         id: randomUUID(), createdAt: new Date().toISOString(), description: requiredLabel(body.description),
+         payerId, participantIds, amount,
+-        shares: participantIds.map((memberId, index) => ({ memberId, amount: index < remainder ? whole + 1 : whole }))
++        ...(percentages
++          ? { shares: percentageShares(amount, percentages), percentages }
++          : { shares: equalShares(amount, participantIds) })
+       };
+       data.update(groupId, { expenses: group.expenses.concat(expense) });
+       return expense;

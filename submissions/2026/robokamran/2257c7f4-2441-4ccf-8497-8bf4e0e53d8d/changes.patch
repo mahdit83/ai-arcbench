@@ -1,0 +1,22 @@
+diff --git a/architectures/clean/entities/group.ts b/architectures/clean/entities/group.ts
+index 8beb2f2..2e34ca1 100644
+--- a/architectures/clean/entities/group.ts
++++ b/architectures/clean/entities/group.ts
+@@ -69,9 +69,16 @@ export function defineExpense(ledger: Ledger, input: Record<string, unknown>, id
+     throw new RuleError('invalid', 'Select each participant once.');
+   }
+   const amount = amountWithRoom(input.amount, ledger.expenses);
++  const description = label(input.description);
+   const size = participantIds.length;
++  if (ledger.expenses.some(expense =>
++    expense.payerId === payerId && expense.amount === amount && expense.description === description &&
++    expense.participantIds.length === size && participantIds.every(id => expense.participantIds.includes(id))
++  )) {
++    throw new RuleError('conflict', 'Expense already recorded.');
++  }
+   return {
+-    ...identity, description: label(input.description), payerId, participantIds, amount,
++    ...identity, description, payerId, participantIds, amount,
+     shares: participantIds.map((memberId, index) => ({
+       memberId, amount: Math.floor((amount + size - 1 - index) / size)
+     }))
