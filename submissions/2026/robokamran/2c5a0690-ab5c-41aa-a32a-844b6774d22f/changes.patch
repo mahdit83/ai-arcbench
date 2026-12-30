@@ -1,0 +1,47 @@
+diff --git a/architectures/vertical-slice/features/add-expense.ts b/architectures/vertical-slice/features/add-expense.ts
+index 5701e16..feabf49 100644
+--- a/architectures/vertical-slice/features/add-expense.ts
++++ b/architectures/vertical-slice/features/add-expense.ts
+@@ -4,6 +4,23 @@ import { HttpError } from '../../../tooling/http.ts';
+ import type { Route } from '../../../tooling/routing.ts';
+ import { requiredLabel, type Data } from '../data.ts';
+ 
++type ExpenseIdentity = Pick<Expense, 'payerId' | 'amount' | 'participantIds'> & { description: string };
++
++// Two expenses are duplicates when payer, amount, participant set and trimmed description all match.
++function isSameExpense(existing: Expense, candidate: ExpenseIdentity) {
++  return existing.payerId === candidate.payerId
++    && existing.amount === candidate.amount
++    && existing.description.trim() === candidate.description
++    && sameParticipants(existing.participantIds, candidate.participantIds);
++}
++
++function sameParticipants(left: string[], right: string[]) {
++  if (left.length !== right.length) return false;
++  const sortedLeft = [...left].sort();
++  const sortedRight = [...right].sort();
++  return sortedLeft.every((id, index) => id === sortedRight[index]);
++}
++
+ export function addExpense(data: Data): Route {
+   return {
+     method: 'POST', path: '/groups/:groupId/expenses', status: 201, parseBody: true,
+@@ -23,13 +40,17 @@ export function addExpense(data: Data): Route {
+       if (typeof amount !== 'number' || !Number.isSafeInteger(amount) || amount < 1 || amount > moneyLimit) {
+         throw new HttpError(400, 'Enter a positive integer amount within the limit.');
+       }
++      const description = requiredLabel(body.description);
++      if (group.expenses.some(existing => isSameExpense(existing, { payerId, amount, participantIds, description }))) {
++        throw new HttpError(409, 'This expense was already recorded.');
++      }
+       if (group.expenses.reduce((total, expense) => total + expense.amount, amount) > moneyLimit) {
+         throw new HttpError(409, 'Group amount limit reached.');
+       }
+       const whole = Math.trunc(amount / participantIds.length);
+       const remainder = amount - whole * participantIds.length;
+       const expense: Expense = {
+-        id: randomUUID(), createdAt: new Date().toISOString(), description: requiredLabel(body.description),
++        id: randomUUID(), createdAt: new Date().toISOString(), description,
+         payerId, participantIds, amount,
+         shares: participantIds.map((memberId, index) => ({ memberId, amount: index < remainder ? whole + 1 : whole }))
+       };

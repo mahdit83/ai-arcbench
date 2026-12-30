@@ -1,0 +1,121 @@
+diff --git a/architectures/hexagonal/core/application.ts b/architectures/hexagonal/core/application.ts
+index d0a9406..e955aaa 100644
+--- a/architectures/hexagonal/core/application.ts
++++ b/architectures/hexagonal/core/application.ts
+@@ -1,4 +1,6 @@
+-import { balances, recordingAmount, recordName, Rejection, requireIds } from './ledger.ts';
++import {
++  balances, percentageShares, recordingAmount, recordName, recordPercentages, Rejection, requireIds
++} from './ledger.ts';
+ import type { IdentityPort, LedgerPort, SplitBillPort, StoredGroup } from './ports.ts';
+ 
+ function publicGroup({ id, name, currency, createdAt }: StoredGroup) {
+@@ -47,15 +49,24 @@ export function application(ledger: LedgerPort, identity: IdentityPort): SplitBi
+         throw new Rejection('invalid', 'Select each participant once.');
+       }
+       const amount = recordingAmount(fields.amount, group.expenses);
+-      const count = participantIds.length;
+-      const quotient = Math.floor(amount / count);
+-      const remainder = amount % count;
+-      const shares = participantIds.map((memberId, index) => ({
+-        memberId, amount: quotient + (index < remainder ? 1 : 0)
+-      }));
++      const percentages = fields.percentages === undefined
++        ? undefined
++        : recordPercentages(fields.percentages, participantIds);
++      let shares: { memberId: string; amount: number }[];
++      if (percentages) {
++        shares = percentageShares(amount, percentages);
++      } else {
++        const count = participantIds.length;
++        const quotient = Math.floor(amount / count);
++        const remainder = amount % count;
++        shares = participantIds.map((memberId, index) => ({
++          memberId, amount: quotient + (index < remainder ? 1 : 0)
++        }));
++      }
+       const expense = {
+         id: identity.id(), createdAt: identity.now(), description: recordName(fields.description),
+-        amount, shares, participantIds, payerId
++        amount, shares, participantIds, payerId,
++        ...(percentages ? { percentages } : {})
+       };
+       ledger.update({ ...group, expenses: group.expenses.concat(expense) });
+       return expense;
+diff --git a/architectures/hexagonal/core/ledger.ts b/architectures/hexagonal/core/ledger.ts
+index cc58cc6..5b3fd61 100644
+--- a/architectures/hexagonal/core/ledger.ts
++++ b/architectures/hexagonal/core/ledger.ts
+@@ -1,6 +1,9 @@
+-import { moneyLimit, type Balance } from '../../../specification/contract.ts';
++import { moneyLimit, type Balance, type Expense } from '../../../specification/contract.ts';
+ import type { StoredGroup } from './ports.ts';
+ 
++type Percentage = NonNullable<Expense['percentages']>[number];
++const weightTotal = 10_000;
++
+ export class Rejection extends Error {
+   readonly reason: 'invalid' | 'missing' | 'conflict';
+ 
+@@ -33,6 +36,61 @@ export function recordingAmount(value: unknown, recorded: readonly { amount: num
+   return value;
+ }
+ 
++function compareIds(a: string, b: string) {
++  return a < b ? -1 : a > b ? 1 : 0;
++}
++
++export function recordPercentages(value: unknown, participantIds: readonly string[]): Percentage[] {
++  const malformed = () => new Rejection('invalid', 'Enter a percentage for each participant.');
++  if (!Array.isArray(value)) throw malformed();
++  if (value.length !== participantIds.length) {
++    throw new Rejection('invalid', 'Enter exactly one percentage per participant.');
++  }
++  const participants = new Set(participantIds);
++  const seen = new Set<string>();
++  const entries = value.map((entry): Percentage => {
++    if (!entry || typeof entry !== 'object' || Array.isArray(entry)) throw malformed();
++    if (Object.keys(entry).sort().join(',') !== 'basisPoints,memberId') throw malformed();
++    const { memberId, basisPoints } = entry as Record<string, unknown>;
++    if (typeof memberId !== 'string' || !participants.has(memberId)) {
++      throw new Rejection('invalid', 'Percentages must name each participant exactly.');
++    }
++    if (seen.has(memberId)) throw new Rejection('invalid', 'Enter each participant once.');
++    seen.add(memberId);
++    if (typeof basisPoints !== 'number' || !Number.isSafeInteger(basisPoints)
++      || basisPoints < 1 || basisPoints > weightTotal) {
++      throw new Rejection('invalid', 'Enter positive whole-number weights in basis points.');
++    }
++    return { memberId, basisPoints };
++  });
++  const total = entries.reduce((sum, entry) => sum + entry.basisPoints, 0);
++  if (total !== weightTotal) throw new Rejection('invalid', 'Percentages must add up to 10000 basis points.');
++  return entries.sort((a, b) => compareIds(a.memberId, b.memberId));
++}
++
++// Largest-remainder allocation in exact integer arithmetic (BigInt avoids precision loss
++// because amount × basisPoints can exceed Number.MAX_SAFE_INTEGER).
++export function percentageShares(amount: number, percentages: readonly Percentage[]) {
++  const total = BigInt(amount);
++  const parts = [...percentages]
++    .sort((a, b) => compareIds(a.memberId, b.memberId))
++    .map(({ memberId, basisPoints }) => {
++      const exact = total * BigInt(basisPoints);
++      return { memberId, units: exact / BigInt(weightTotal), remainder: exact % BigInt(weightTotal) };
++    });
++  let leftover = total - parts.reduce((sum, part) => sum + part.units, 0n);
++  const byRemainder = [...parts].sort((a, b) => {
++    if (a.remainder !== b.remainder) return a.remainder > b.remainder ? -1 : 1;
++    return compareIds(a.memberId, b.memberId);
++  });
++  for (const part of byRemainder) {
++    if (leftover === 0n) break;
++    part.units += 1n;
++    leftover -= 1n;
++  }
++  return parts.map(part => ({ memberId: part.memberId, amount: Number(part.units) }));
++}
++
+ export function balances(group: StoredGroup): Balance[] {
+   const result = group.members.map(({ id }) => ({ memberId: id, amount: 0 }));
+   const byMember = new Map(result.map(balance => [balance.memberId, balance]));

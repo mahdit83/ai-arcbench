@@ -1,0 +1,198 @@
+diff --git a/architectures/layered/controller.ts b/architectures/layered/controller.ts
+index 1bae610..d3d9f68 100644
+--- a/architectures/layered/controller.ts
++++ b/architectures/layered/controller.ts
+@@ -16,6 +16,15 @@ export function controller(service: ReturnType<typeof createService>, architectu
+       }
+       if (method === 'POST' && path === '/demo/reset') return json(response, 200, service.reset());
+ 
++      const expenseRoute = /^\/groups\/([^/]+)\/expenses\/([^/]+)(\/reverse)?$/.exec(path);
++      if (expenseRoute) {
++        const [, groupId, expenseId, reverse] = expenseRoute;
++        if (method === 'PUT' && !reverse) {
++          return json(response, 200, service.updateExpense(groupId, expenseId, await jsonBody(request)));
++        }
++        if (method === 'POST' && reverse) return json(response, 200, service.reverseExpense(groupId, expenseId));
++      }
++
+       const route = /^\/groups\/([^/]+)(?:\/(members|expenses|settlements))?$/.exec(path);
+       if (route) {
+         const [, id, collection] = route;
+diff --git a/architectures/layered/repository.ts b/architectures/layered/repository.ts
+index 1dfd898..d11f109 100644
+--- a/architectures/layered/repository.ts
++++ b/architectures/layered/repository.ts
+@@ -1,7 +1,20 @@
++import type { Expense } from '../../specification/contract.ts';
+ import { demo } from '../../specification/demo.ts';
+ import { openSnapshot } from '../../tooling/storage.ts';
+ 
+-export type StoredGroup = ReturnType<typeof demo>[number];
++// Earlier versions of an expense, kept so edits do not erase history.
++export type ExpenseRevision = Expense & { updatedAt?: string; replacedAt: string };
++
++// Expenses are never deleted. `reversedAt` marks an expense whose contribution
++// has been removed from balances and the amount cap. Absent fields mean the
++// record predates these features and is active and unedited.
++export type StoredExpense = Expense & {
++  updatedAt?: string;
++  reversedAt?: string;
++  revisions?: ExpenseRevision[];
++};
++
++export type StoredGroup = Omit<ReturnType<typeof demo>[number], 'expenses'> & { expenses: StoredExpense[] };
+ 
+ export function openRepository(path: string) {
+   const snapshot = openSnapshot(path, demo);
+diff --git a/architectures/layered/service.ts b/architectures/layered/service.ts
+index 04e880d..4f14d38 100644
+--- a/architectures/layered/service.ts
++++ b/architectures/layered/service.ts
+@@ -1,6 +1,6 @@
+ import { randomUUID } from 'node:crypto';
+-import { moneyLimit, type Expense, type Settlement } from '../../specification/contract.ts';
+-import type { Repository, StoredGroup } from './repository.ts';
++import { moneyLimit, type Settlement } from '../../specification/contract.ts';
++import type { Repository, StoredExpense, StoredGroup } from './repository.ts';
+ 
+ export class ServiceError extends Error {
+   readonly kind: 'input' | 'missing' | 'conflict';
+@@ -28,21 +28,66 @@ function requireMember(group: StoredGroup, id: unknown) {
+   return id;
+ }
+ 
+-function positiveAmount(value: unknown, ledger: readonly { amount: number }[]) {
++function sum(entries: readonly { amount: number }[]) {
++  return entries.reduce((total, entry) => total + entry.amount, 0);
++}
++
++function positiveAmount(value: unknown) {
+   if (typeof value !== 'number' || !Number.isSafeInteger(value) || value <= 0 || value > moneyLimit) {
+     throw new ServiceError('input', 'Enter a positive integer amount within the limit.');
+   }
+-  let available = moneyLimit;
+-  for (const entry of ledger) available -= entry.amount;
+-  if (value > available) throw new ServiceError('conflict', 'Group amount limit reached.');
+   return value;
+ }
+ 
++// `committed` is the total already counted against the group cap, excluding the
++// record being replaced.
++function withinLimit(amount: number, committed: number) {
++  if (amount > moneyLimit - committed) throw new ServiceError('conflict', 'Group amount limit reached.');
++}
++
++function activeExpenses(group: StoredGroup) {
++  return group.expenses.filter(expense => !expense.reversedAt);
++}
++
++function loadExpense(group: StoredGroup, expenseId: string) {
++  const expense = group.expenses.find(candidate => candidate.id === expenseId);
++  if (!expense) throw new ServiceError('missing', 'Expense not found.');
++  return expense;
++}
++
++// Validates the fields shared by expense creation and replacement.
++function expenseFields(group: StoredGroup, input: Record<string, unknown>, committed: number) {
++  const payerId = requireMember(group, input.payerId);
++  const requested = input.participantIds;
++  if (!Array.isArray(requested) || requested.length === 0) throw new ServiceError('input', 'Select participants.');
++  const participants = new Set<string>();
++  for (const candidate of requested) {
++    const member = requireMember(group, candidate);
++    if (participants.has(member)) throw new ServiceError('input', 'Select each participant once.');
++    participants.add(member);
++  }
++  const participantIds = [...participants].sort();
++  const amount = positiveAmount(input.amount);
++  withinLimit(amount, committed);
++  const description = requiredText(input.description);
++  return { description, amount, payerId, participantIds, shares: equalShares(amount, participantIds) };
++}
++
++function equalShares(amount: number, participantIds: string[]) {
++  let remainder = amount % participantIds.length;
++  const quotient = (amount - remainder) / participantIds.length;
++  return participantIds.map(memberId => {
++    const extra = remainder > 0 ? 1 : 0;
++    remainder -= extra;
++    return { memberId, amount: quotient + extra };
++  });
++}
++
+ function ledgerBalances(group: StoredGroup) {
+   const ledger = new Map<string, number>();
+   for (const { id } of group.members) ledger.set(id, 0);
+   const add = (id: string, amount: number) => ledger.set(id, ledger.get(id)! + amount);
+-  for (const { payerId, amount, shares } of group.expenses) {
++  for (const { payerId, amount, shares } of activeExpenses(group)) {
+     add(payerId, amount);
+     for (const allocation of shares) add(allocation.memberId, -allocation.amount);
+   }
+@@ -87,37 +132,43 @@ export function createService(repository: Repository) {
+     },
+     addExpense(id: string, input: Record<string, unknown>) {
+       const group = load(id);
+-      const payerId = requireMember(group, input.payerId);
+-      const requested = input.participantIds;
+-      if (!Array.isArray(requested) || requested.length === 0) throw new ServiceError('input', 'Select participants.');
+-      const participants = new Set<string>();
+-      for (const candidate of requested) {
+-        const member = requireMember(group, candidate);
+-        if (participants.has(member)) throw new ServiceError('input', 'Select each participant once.');
+-        participants.add(member);
+-      }
+-      const participantIds = [...participants].sort();
+-      const amount = positiveAmount(input.amount, group.expenses);
+-      let remainder = amount % participantIds.length;
+-      const quotient = (amount - remainder) / participantIds.length;
+-      const expense: Expense = {
+-        id: randomUUID(), createdAt: new Date().toISOString(), description: requiredText(input.description),
+-        amount, payerId, participantIds,
+-        shares: participantIds.map(memberId => {
+-          const extra = remainder > 0 ? 1 : 0;
+-          remainder -= extra;
+-          return { memberId, amount: quotient + extra };
+-        })
+-      };
++      const fields = expenseFields(group, input, sum(activeExpenses(group)));
++      const expense: StoredExpense = { id: randomUUID(), createdAt: new Date().toISOString(), ...fields };
+       repository.replace({ ...group, expenses: [...group.expenses, expense] });
+       return expense;
+     },
++    updateExpense(groupId: string, expenseId: string, input: Record<string, unknown>) {
++      const group = load(groupId);
++      const current = loadExpense(group, expenseId);
++      if (current.reversedAt) throw new ServiceError('conflict', 'Reversed expenses cannot be edited.');
++      // The replacement is validated against the cap without the amount it replaces.
++      const fields = expenseFields(group, input, sum(activeExpenses(group)) - current.amount);
++      const { revisions = [], ...previous } = current;
++      const now = new Date().toISOString();
++      const expense: StoredExpense = {
++        ...previous,
++        ...fields,
++        updatedAt: now,
++        revisions: [...revisions, { ...previous, replacedAt: now }]
++      };
++      repository.replace({ ...group, expenses: group.expenses.map(item => item.id === expenseId ? expense : item) });
++      return expense;
++    },
++    reverseExpense(groupId: string, expenseId: string) {
++      const group = load(groupId);
++      const current = loadExpense(group, expenseId);
++      if (current.reversedAt) throw new ServiceError('conflict', 'Expense is already reversed.');
++      const expense: StoredExpense = { ...current, reversedAt: new Date().toISOString() };
++      repository.replace({ ...group, expenses: group.expenses.map(item => item.id === expenseId ? expense : item) });
++      return expense;
++    },
+     addSettlement(id: string, input: Record<string, unknown>) {
+       const group = load(id);
+       const fromId = requireMember(group, input.fromId);
+       const toId = requireMember(group, input.toId);
+       if (fromId === toId) throw new ServiceError('input', 'Select two different members.');
+-      const amount = positiveAmount(input.amount, group.settlements);
++      const amount = positiveAmount(input.amount);
++      withinLimit(amount, sum(group.settlements));
+       const balances = ledgerBalances(group);
+       const available = Math.min(-balances.get(fromId)!, balances.get(toId)!);
+       if (amount > available) throw new ServiceError('conflict', 'Settlement exceeds outstanding balances.');

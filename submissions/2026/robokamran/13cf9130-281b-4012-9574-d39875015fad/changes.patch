@@ -1,0 +1,83 @@
+diff --git a/architectures/simple-monolith/server.ts b/architectures/simple-monolith/server.ts
+index cd1da4d..e193cdd 100644
+--- a/architectures/simple-monolith/server.ts
++++ b/architectures/simple-monolith/server.ts
+@@ -40,6 +40,60 @@ function memberId(members: Member[], value: unknown) {
+   return member.id;
+ }
+ 
++function byMemberId(a: { memberId: string }, b: { memberId: string }) {
++  return a.memberId < b.memberId ? -1 : a.memberId > b.memberId ? 1 : 0;
++}
++
++function percentageEntries(value: unknown, participantIds: string[]) {
++  if (!Array.isArray(value) || value.length !== participantIds.length) {
++    throw new HttpError(400, 'Enter one percentage per participant.');
++  }
++  const seen = new Set<string>();
++  const entries = value.map(entry => {
++    if (!entry || typeof entry !== 'object' || Array.isArray(entry) ||
++        Object.keys(entry).sort().join(',') !== 'basisPoints,memberId') {
++      throw new HttpError(400, 'Enter memberId and basisPoints for each percentage.');
++    }
++    const { memberId, basisPoints } = entry as { memberId: unknown; basisPoints: unknown };
++    if (typeof memberId !== 'string' || !participantIds.includes(memberId)) {
++      throw new HttpError(400, 'Percentages must match the participants.');
++    }
++    if (seen.has(memberId)) throw new HttpError(400, 'Enter each percentage member once.');
++    seen.add(memberId);
++    if (typeof basisPoints !== 'number' || !Number.isSafeInteger(basisPoints) ||
++        basisPoints < 1 || basisPoints > 10_000) {
++      throw new HttpError(400, 'Enter positive integer basis points that add up to 10000.');
++    }
++    return { memberId, basisPoints };
++  });
++  if (entries.reduce((total, entry) => total + entry.basisPoints, 0) !== 10_000) {
++    throw new HttpError(400, 'Enter positive integer basis points that add up to 10000.');
++  }
++  return entries.sort(byMemberId);
++}
++
++// Exact proportional split: floor each share, then give leftover units to the
++// largest fractional remainders, breaking ties by ascending member ID.
++function weightedShares(amount: number, entries: { memberId: string; basisPoints: number }[]) {
++  const total = BigInt(amount);
++  const parts = entries.map(({ memberId, basisPoints }) => {
++    const product = total * BigInt(basisPoints);
++    return { memberId, base: product / 10_000n, remainder: product % 10_000n };
++  });
++  let leftover = total - parts.reduce((sum, part) => sum + part.base, 0n);
++  const order = [...parts].sort((a, b) =>
++    a.remainder !== b.remainder ? (a.remainder > b.remainder ? -1 : 1) : byMemberId(a, b));
++  const extra = new Set<string>();
++  for (const part of order) {
++    if (leftover === 0n) break;
++    extra.add(part.memberId);
++    leftover -= 1n;
++  }
++  return parts
++    .map(part => ({ memberId: part.memberId, amount: Number(part.base + (extra.has(part.memberId) ? 1n : 0n)) }))
++    .sort(byMemberId);
++}
++
+ function entryAmount(value: unknown, entries: { amount: number }[]) {
+   if (typeof value !== 'number' || !Number.isSafeInteger(value) || value < 1 || value > moneyLimit) {
+     throw new HttpError(400, 'Enter a positive integer amount within the limit.');
+@@ -101,11 +155,15 @@ http(async (req, res) => {
+         throw new HttpError(400, 'Select each participant once.');
+       }
+       const amount = entryAmount(body.amount, group.expenses);
++      const percentages = body.percentages === undefined ? undefined : percentageEntries(body.percentages, participantIds);
+       const base = Math.floor(amount / participantIds.length);
+       const remaining = amount % participantIds.length;
++      const shares = percentages
++        ? weightedShares(amount, percentages)
++        : participantIds.map((memberId, index) => ({ memberId, amount: base + Number(index < remaining) }));
+       record = {
+-        id, createdAt, description: text(body.description), payerId, participantIds, amount,
+-        shares: participantIds.map((memberId, index) => ({ memberId, amount: base + Number(index < remaining) }))
++        id, createdAt, description: text(body.description), payerId, participantIds, amount, shares,
++        ...(percentages && { percentages })
+       };
+       group.expenses.push(record);
+       break;

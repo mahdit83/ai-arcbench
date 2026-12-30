@@ -1,0 +1,30 @@
+diff --git a/architectures/modular-monolith/modules/expenses/index.ts b/architectures/modular-monolith/modules/expenses/index.ts
+index b9e400c..5be81a1 100644
+--- a/architectures/modular-monolith/modules/expenses/index.ts
++++ b/architectures/modular-monolith/modules/expenses/index.ts
+@@ -4,6 +4,11 @@ import { ModuleError } from '../../errors.ts';
+ import type { State } from '../../state.ts';
+ import type { Groups } from '../groups/index.ts';
+ 
++function sameParticipants(stored: string[], candidate: string[]) {
++  const ids = new Set(stored);
++  return ids.size === candidate.length && candidate.every(id => ids.has(id));
++}
++
+ export function expensesModule(store: State['expenses'], groups: Pick<Groups, 'members'>) {
+   return {
+     history: store.read,
+@@ -29,6 +34,13 @@ export function expensesModule(store: State['expenses'], groups: Pick<Groups, 'm
+       }
+       const description = typeof input.description === 'string' ? input.description.trim() : '';
+       if (!description || Array.from(description).length > 100) throw new ModuleError(400, 'Enter 1–100 characters.');
++      const duplicate = history.some(entry =>
++        entry.payerId === payerId &&
++        entry.amount === amount &&
++        sameParticipants(entry.participantIds, participantIds) &&
++        entry.description.trim() === description
++      );
++      if (duplicate) throw new ModuleError(409, 'This expense was already recorded.');
+ 
+       let extra = amount % participantIds.length;
+       const equalShare = (amount - extra) / participantIds.length;

@@ -1,0 +1,258 @@
+diff --git a/architectures/hexagonal/adapters/rest.ts b/architectures/hexagonal/adapters/rest.ts
+index c078dae..388d12f 100644
+--- a/architectures/hexagonal/adapters/rest.ts
++++ b/architectures/hexagonal/adapters/rest.ts
+@@ -1,28 +1,70 @@
+-import { HttpError } from '../../../tooling/http.ts';
+-import { serveRoutes, type Route } from '../../../tooling/routing.ts';
++import { HttpError, http, json, jsonBody } from '../../../tooling/http.ts';
+ import { Rejection } from '../core/ledger.ts';
+ import type { SplitBillPort } from '../core/ports.ts';
+ 
++type Method = 'GET' | 'POST' | 'PUT';
++type Params = Record<string, string>;
++type Endpoint = {
++  method: Method;
++  path: string;
++  status: 200 | 201;
++  parseBody?: boolean;
++  handle: (params: Params, body: Record<string, unknown>) => unknown;
++};
++
++// Matches `:name` segments against a path. Parameters must be non-empty.
++// This mirrors tooling/routing.ts, which only extracts `:groupId`, so expense
++// routes need their own `:expenseId` extraction.
++function match(pattern: string, pathname: string): Params | undefined {
++  const parts = pattern.split('/');
++  const segments = pathname.split('/');
++  if (segments.length !== parts.length) return undefined;
++  const params: Params = {};
++  for (let index = 0; index < parts.length; index++) {
++    const part = parts[index];
++    if (part.startsWith(':')) {
++      if (!segments[index]) return undefined;
++      params[part.slice(1)] = segments[index];
++    } else if (part !== segments[index]) {
++      return undefined;
++    }
++  }
++  return params;
++}
++
+ export function rest(architecture: string, port: SplitBillPort) {
+   const rejectionCodes = { invalid: 400, missing: 404, conflict: 409 };
+-  const routes: Route[] = [
+-    { path: '/groups', method: 'GET', status: 200, handle: () => port.groups() },
+-    { path: '/groups/:groupId', method: 'GET', status: 200, handle: event => port.group(event.groupId) },
+-    { path: '/groups', method: 'POST', status: 201, parseBody: true, handle: event => port.create(event.body) },
+-    { path: '/groups/:groupId/members', method: 'POST', status: 201, parseBody: true, handle: event => port.enroll(event.groupId, event.body) },
+-    { path: '/groups/:groupId/expenses', method: 'POST', status: 201, parseBody: true, handle: event => port.charge(event.groupId, event.body) },
+-    { path: '/groups/:groupId/settlements', method: 'POST', status: 201, parseBody: true, handle: event => port.settle(event.groupId, event.body) },
+-    { path: '/demo/reset', method: 'POST', status: 200, handle: () => port.restoreDemo() }
++  const endpoints: Endpoint[] = [
++    { method: 'GET', path: '/groups', status: 200, handle: () => port.groups() },
++    { method: 'GET', path: '/groups/:groupId', status: 200, handle: ({ groupId }) => port.group(groupId) },
++    { method: 'POST', path: '/groups', status: 201, parseBody: true, handle: (_, body) => port.create(body) },
++    { method: 'POST', path: '/groups/:groupId/members', status: 201, parseBody: true, handle: ({ groupId }, body) => port.enroll(groupId, body) },
++    { method: 'POST', path: '/groups/:groupId/expenses', status: 201, parseBody: true, handle: ({ groupId }, body) => port.charge(groupId, body) },
++    { method: 'PUT', path: '/groups/:groupId/expenses/:expenseId', status: 200, parseBody: true, handle: ({ groupId, expenseId }, body) => port.edit(groupId, expenseId, body) },
++    { method: 'POST', path: '/groups/:groupId/expenses/:expenseId/reverse', status: 200, handle: ({ groupId, expenseId }) => port.reverse(groupId, expenseId) },
++    { method: 'POST', path: '/groups/:groupId/settlements', status: 201, parseBody: true, handle: ({ groupId }, body) => port.settle(groupId, body) },
++    { method: 'POST', path: '/demo/reset', status: 200, handle: () => port.restoreDemo() }
+   ];
+-  return serveRoutes(architecture, routes.map(endpoint => ({
+-    ...endpoint,
+-    handle(event) {
++
++  return http(async (request, response) => {
++    const pathname = new URL(request.url ?? '/', 'http://localhost').pathname;
++    if (request.method === 'GET' && pathname === '/health') {
++      return json(response, 200, { status: 'ok', architecture });
++    }
++    for (const endpoint of endpoints) {
++      if (endpoint.method !== request.method) continue;
++      const params = match(endpoint.path, pathname);
++      if (!params) continue;
++      const body = endpoint.parseBody ? await jsonBody(request) : {};
++      let result: unknown;
+       try {
+-        return endpoint.handle(event);
++        result = endpoint.handle(params, body);
+       } catch (error) {
+         if (error instanceof Rejection) throw new HttpError(rejectionCodes[error.reason], error.message);
+         throw error;
+       }
++      return json(response, endpoint.status, result);
+     }
+-  })));
++    throw new HttpError(404, 'Route not found.');
++  });
+ }
+diff --git a/architectures/hexagonal/core/application.ts b/architectures/hexagonal/core/application.ts
+index d0a9406..c28a87f 100644
+--- a/architectures/hexagonal/core/application.ts
++++ b/architectures/hexagonal/core/application.ts
+@@ -1,10 +1,38 @@
+-import { balances, recordingAmount, recordName, Rejection, requireIds } from './ledger.ts';
+-import type { IdentityPort, LedgerPort, SplitBillPort, StoredGroup } from './ports.ts';
++import { activeExpenses, balances, recordingAmount, recordName, Rejection, requireIds } from './ledger.ts';
++import type { Expense } from '../../../specification/contract.ts';
++import type { IdentityPort, LedgerPort, SplitBillPort, StoredExpense, StoredGroup } from './ports.ts';
++
++type Fields = Record<string, unknown>;
+ 
+ function publicGroup({ id, name, currency, createdAt }: StoredGroup) {
+   return { id, name, currency, createdAt };
+ }
+ 
++function snapshot({ id, createdAt, description, payerId, participantIds, amount, shares }: StoredExpense): Expense {
++  return { id, createdAt, description, payerId, participantIds, amount, shares };
++}
++
++// Validates expense fields and computes the equal split. `recorded` is the set of
++// active expenses that count against the group cap for this write.
++function splitExpense(group: StoredGroup, fields: Fields, recorded: readonly StoredExpense[]) {
++  const [payerId] = requireIds(group, [fields.payerId]);
++  if (!Array.isArray(fields.participantIds) || !fields.participantIds.length) {
++    throw new Rejection('invalid', 'Select participants.');
++  }
++  const participantIds = requireIds(group, fields.participantIds).sort();
++  if (new Set(participantIds).size !== participantIds.length) {
++    throw new Rejection('invalid', 'Select each participant once.');
++  }
++  const amount = recordingAmount(fields.amount, recorded);
++  const count = participantIds.length;
++  const quotient = Math.floor(amount / count);
++  const remainder = amount % count;
++  const shares = participantIds.map((memberId, index) => ({
++    memberId, amount: quotient + (index < remainder ? 1 : 0)
++  }));
++  return { payerId, participantIds, amount, shares, description: recordName(fields.description) };
++}
++
+ export function application(ledger: LedgerPort, identity: IdentityPort): SplitBillPort {
+   function groupFor(id: string) {
+     const group = ledger.load(id);
+@@ -12,6 +40,17 @@ export function application(ledger: LedgerPort, identity: IdentityPort): SplitBi
+     return group;
+   }
+ 
++  function expenseFor(group: StoredGroup, expenseId: string) {
++    const expense = group.expenses.find(entry => entry.id === expenseId);
++    if (!expense) throw new Rejection('missing', 'Expense not found.');
++    return expense;
++  }
++
++  function replaceExpense(group: StoredGroup, expense: StoredExpense) {
++    ledger.update({ ...group, expenses: group.expenses.map(entry => entry.id === expense.id ? expense : entry) });
++    return expense;
++  }
++
+   return {
+     groups: () => ledger.list().map(publicGroup),
+     group(id) {
+@@ -38,28 +77,31 @@ export function application(ledger: LedgerPort, identity: IdentityPort): SplitBi
+     },
+     charge(id, fields) {
+       const group = groupFor(id);
+-      const [payerId] = requireIds(group, [fields.payerId]);
+-      if (!Array.isArray(fields.participantIds) || !fields.participantIds.length) {
+-        throw new Rejection('invalid', 'Select participants.');
+-      }
+-      const participantIds = requireIds(group, fields.participantIds).sort();
+-      if (new Set(participantIds).size !== participantIds.length) {
+-        throw new Rejection('invalid', 'Select each participant once.');
+-      }
+-      const amount = recordingAmount(fields.amount, group.expenses);
+-      const count = participantIds.length;
+-      const quotient = Math.floor(amount / count);
+-      const remainder = amount % count;
+-      const shares = participantIds.map((memberId, index) => ({
+-        memberId, amount: quotient + (index < remainder ? 1 : 0)
+-      }));
+-      const expense = {
+-        id: identity.id(), createdAt: identity.now(), description: recordName(fields.description),
+-        amount, shares, participantIds, payerId
+-      };
++      const split = splitExpense(group, fields, activeExpenses(group));
++      const expense: StoredExpense = { id: identity.id(), createdAt: identity.now(), ...split };
+       ledger.update({ ...group, expenses: group.expenses.concat(expense) });
+       return expense;
+     },
++    edit(groupId, expenseId, fields) {
++      const group = groupFor(groupId);
++      const current = expenseFor(group, expenseId);
++      if (current.reversedAt) throw new Rejection('conflict', 'Reversed expenses cannot be edited.');
++      // The replacement counts against the cap in place of the expense it replaces.
++      const others = activeExpenses(group).filter(entry => entry.id !== expenseId);
++      const split = splitExpense(group, fields, others);
++      const edited: StoredExpense = {
++        ...current,
++        ...split,
++        revisions: [...(current.revisions ?? []), { replacedAt: identity.now(), expense: snapshot(current) }]
++      };
++      return replaceExpense(group, edited);
++    },
++    reverse(groupId, expenseId) {
++      const group = groupFor(groupId);
++      const current = expenseFor(group, expenseId);
++      if (current.reversedAt) throw new Rejection('conflict', 'Expense is already reversed.');
++      return replaceExpense(group, { ...current, reversedAt: identity.now() });
++    },
+     settle(id, fields) {
+       const group = groupFor(id);
+       const [fromId, toId] = requireIds(group, [fields.fromId, fields.toId]);
+diff --git a/architectures/hexagonal/core/ledger.ts b/architectures/hexagonal/core/ledger.ts
+index cc58cc6..38fa5d2 100644
+--- a/architectures/hexagonal/core/ledger.ts
++++ b/architectures/hexagonal/core/ledger.ts
+@@ -1,5 +1,5 @@
+ import { moneyLimit, type Balance } from '../../../specification/contract.ts';
+-import type { StoredGroup } from './ports.ts';
++import type { StoredExpense, StoredGroup } from './ports.ts';
+ 
+ export class Rejection extends Error {
+   readonly reason: 'invalid' | 'missing' | 'conflict';
+@@ -33,10 +33,14 @@ export function recordingAmount(value: unknown, recorded: readonly { amount: num
+   return value;
+ }
+ 
++export function activeExpenses(group: StoredGroup): StoredExpense[] {
++  return group.expenses.filter(expense => !expense.reversedAt);
++}
++
+ export function balances(group: StoredGroup): Balance[] {
+   const result = group.members.map(({ id }) => ({ memberId: id, amount: 0 }));
+   const byMember = new Map(result.map(balance => [balance.memberId, balance]));
+-  for (const expense of group.expenses) {
++  for (const expense of activeExpenses(group)) {
+     byMember.get(expense.payerId)!.amount += expense.amount;
+     for (const share of expense.shares) byMember.get(share.memberId)!.amount -= share.amount;
+   }
+diff --git a/architectures/hexagonal/core/ports.ts b/architectures/hexagonal/core/ports.ts
+index 4c12bf6..5581d36 100644
+--- a/architectures/hexagonal/core/ports.ts
++++ b/architectures/hexagonal/core/ports.ts
+@@ -1,6 +1,12 @@
+ import type { Expense, Group, GroupDetail, Member, Settlement } from '../../../specification/contract.ts';
+ 
+-export type StoredGroup = Omit<GroupDetail, 'balances'>;
++// Superseded versions of an expense, kept so edits never discard history.
++export type Revision = { replacedAt: string; expense: Expense };
++
++// Backend-only view of an expense: adds reversal state and edit history.
++export type StoredExpense = Expense & { reversedAt?: string; revisions?: Revision[] };
++
++export type StoredGroup = Omit<GroupDetail, 'balances' | 'expenses'> & { expenses: StoredExpense[] };
+ type Fields = Record<string, unknown>;
+ 
+ export interface SplitBillPort {
+@@ -9,6 +15,8 @@ export interface SplitBillPort {
+   create(fields: Fields): Group;
+   enroll(id: string, fields: Fields): Member;
+   charge(id: string, fields: Fields): Expense;
++  edit(groupId: string, expenseId: string, fields: Fields): StoredExpense;
++  reverse(groupId: string, expenseId: string): StoredExpense;
+   settle(id: string, fields: Fields): Settlement;
+   restoreDemo(): Group[];
+ }

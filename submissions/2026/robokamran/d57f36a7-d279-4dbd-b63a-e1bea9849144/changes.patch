@@ -1,0 +1,31 @@
+diff --git a/architectures/vertical-slice/features/add-expense.ts b/architectures/vertical-slice/features/add-expense.ts
+index 5701e16..850e543 100644
+--- a/architectures/vertical-slice/features/add-expense.ts
++++ b/architectures/vertical-slice/features/add-expense.ts
+@@ -26,10 +26,15 @@ export function addExpense(data: Data): Route {
+       if (group.expenses.reduce((total, expense) => total + expense.amount, amount) > moneyLimit) {
+         throw new HttpError(409, 'Group amount limit reached.');
+       }
++      const description = requiredLabel(body.description);
++      const key = duplicateKey({ payerId, amount, participantIds, description });
++      if (group.expenses.some(existing => duplicateKey(existing) === key)) {
++        throw new HttpError(409, 'Duplicate expense.');
++      }
+       const whole = Math.trunc(amount / participantIds.length);
+       const remainder = amount - whole * participantIds.length;
+       const expense: Expense = {
+-        id: randomUUID(), createdAt: new Date().toISOString(), description: requiredLabel(body.description),
++        id: randomUUID(), createdAt: new Date().toISOString(), description,
+         payerId, participantIds, amount,
+         shares: participantIds.map((memberId, index) => ({ memberId, amount: index < remainder ? whole + 1 : whole }))
+       };
+@@ -38,3 +43,9 @@ export function addExpense(data: Data): Route {
+     }
+   };
+ }
++
++// Identity used to detect duplicates: payer, amount, participant set, and trimmed description.
++// Participant order is ignored; description case is significant.
++function duplicateKey({ payerId, amount, participantIds, description }: Pick<Expense, 'payerId' | 'amount' | 'participantIds' | 'description'>) {
++  return JSON.stringify([payerId, amount, [...participantIds].sort(), description.trim()]);
++}

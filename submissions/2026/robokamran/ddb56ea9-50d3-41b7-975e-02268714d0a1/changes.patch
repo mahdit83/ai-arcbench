@@ -1,0 +1,40 @@
+diff --git a/architectures/clean/entities/group.ts b/architectures/clean/entities/group.ts
+index 8beb2f2..9b9b507 100644
+--- a/architectures/clean/entities/group.ts
++++ b/architectures/clean/entities/group.ts
+@@ -59,6 +59,16 @@ export function balancesFor(ledger: Ledger) {
+   return amounts;
+ }
+ 
++// Identity of an expense for duplicate detection: payer, amount, participant set and trimmed description.
++function duplicateKey(expense: Pick<Expense, 'payerId' | 'amount' | 'participantIds' | 'description'>) {
++  return JSON.stringify([
++    expense.payerId,
++    expense.amount,
++    [...expense.participantIds].sort(),
++    expense.description.trim()
++  ]);
++}
++
+ export function defineExpense(ledger: Ledger, input: Record<string, unknown>, identity: Pick<Expense, 'id' | 'createdAt'>): Expense {
+   const payerId = groupMember(ledger, input.payerId);
+   if (!Array.isArray(input.participantIds) || !input.participantIds.length) {
+@@ -70,12 +80,17 @@ export function defineExpense(ledger: Ledger, input: Record<string, unknown>, id
+   }
+   const amount = amountWithRoom(input.amount, ledger.expenses);
+   const size = participantIds.length;
+-  return {
++  const expense: Expense = {
+     ...identity, description: label(input.description), payerId, participantIds, amount,
+     shares: participantIds.map((memberId, index) => ({
+       memberId, amount: Math.floor((amount + size - 1 - index) / size)
+     }))
+   };
++  const key = duplicateKey(expense);
++  if (ledger.expenses.some(existing => duplicateKey(existing) === key)) {
++    throw new RuleError('conflict', 'This expense has already been recorded.');
++  }
++  return expense;
+ }
+ 
+ export function defineSettlement(ledger: Ledger, input: Record<string, unknown>, identity: Pick<Settlement, 'id' | 'createdAt'>): Settlement {

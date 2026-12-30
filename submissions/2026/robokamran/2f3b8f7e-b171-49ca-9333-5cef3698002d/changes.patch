@@ -1,0 +1,78 @@
+diff --git a/architectures/clean/entities/group.ts b/architectures/clean/entities/group.ts
+index 8beb2f2..4e50419 100644
+--- a/architectures/clean/entities/group.ts
++++ b/architectures/clean/entities/group.ts
+@@ -59,6 +59,54 @@ export function balancesFor(ledger: Ledger) {
+   return amounts;
+ }
+ 
++const basisPointTotal = 10_000;
++
++function byMemberId(a: { memberId: string }, b: { memberId: string }) {
++  return a.memberId < b.memberId ? -1 : a.memberId > b.memberId ? 1 : 0;
++}
++
++function percentageEntries(input: unknown, participantIds: readonly string[]) {
++  if (!Array.isArray(input) || input.length !== participantIds.length) {
++    throw new RuleError('invalid', 'Enter one percentage per participant.');
++  }
++  const entries = input.map(entry => {
++    if (!entry || typeof entry !== 'object' || Array.isArray(entry)) {
++      throw new RuleError('invalid', 'Enter percentages as {memberId, basisPoints} objects.');
++    }
++    const { memberId, basisPoints, ...extra } = entry as Record<string, unknown>;
++    if (Object.keys(extra).length) throw new RuleError('invalid', 'Enter percentages as {memberId, basisPoints} objects.');
++    if (typeof memberId !== 'string' || !participantIds.includes(memberId)) {
++      throw new RuleError('invalid', 'Percentages must cover exactly the participants.');
++    }
++    if (typeof basisPoints !== 'number' || !Number.isSafeInteger(basisPoints) || basisPoints < 1 || basisPoints > basisPointTotal) {
++      throw new RuleError('invalid', 'Enter positive integer basis points.');
++    }
++    return { memberId, basisPoints };
++  }).sort(byMemberId);
++  if (entries.some((entry, index) => entries[index - 1]?.memberId === entry.memberId)) {
++    throw new RuleError('invalid', 'Enter each participant once in percentages.');
++  }
++  if (entries.reduce((sum, entry) => sum + entry.basisPoints, 0) !== basisPointTotal) {
++    throw new RuleError('invalid', 'Percentages must add up to 10000 basis points.');
++  }
++  return entries;
++}
++
++// Exact integer allocation: floor each share, then hand leftover units to the
++// largest fractional remainders (ties broken by ascending member ID).
++function allocateBasisPoints(amount: number, entries: readonly { memberId: string; basisPoints: number }[]) {
++  const total = BigInt(amount);
++  const parts = entries.map(({ memberId, basisPoints }) => {
++    const product = total * BigInt(basisPoints);
++    return { memberId, floor: product / BigInt(basisPointTotal), remainder: product % BigInt(basisPointTotal) };
++  });
++  const leftover = Number(total - parts.reduce((sum, part) => sum + part.floor, 0n));
++  const ranked = [...parts].sort((a, b) =>
++    a.remainder !== b.remainder ? (a.remainder > b.remainder ? -1 : 1) : byMemberId(a, b));
++  for (const part of ranked.slice(0, leftover)) part.floor += 1n;
++  return parts.sort(byMemberId).map(part => ({ memberId: part.memberId, amount: Number(part.floor) }));
++}
++
+ export function defineExpense(ledger: Ledger, input: Record<string, unknown>, identity: Pick<Expense, 'id' | 'createdAt'>): Expense {
+   const payerId = groupMember(ledger, input.payerId);
+   if (!Array.isArray(input.participantIds) || !input.participantIds.length) {
+@@ -69,9 +117,17 @@ export function defineExpense(ledger: Ledger, input: Record<string, unknown>, id
+     throw new RuleError('invalid', 'Select each participant once.');
+   }
+   const amount = amountWithRoom(input.amount, ledger.expenses);
++  const percentages = input.percentages === undefined ? undefined : percentageEntries(input.percentages, participantIds);
++  const description = label(input.description);
++  if (percentages) {
++    return {
++      ...identity, description, payerId, participantIds, amount,
++      shares: allocateBasisPoints(amount, percentages), percentages
++    };
++  }
+   const size = participantIds.length;
+   return {
+-    ...identity, description: label(input.description), payerId, participantIds, amount,
++    ...identity, description, payerId, participantIds, amount,
+     shares: participantIds.map((memberId, index) => ({
+       memberId, amount: Math.floor((amount + size - 1 - index) / size)
+     }))

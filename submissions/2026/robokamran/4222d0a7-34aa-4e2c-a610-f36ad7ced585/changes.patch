@@ -1,0 +1,43 @@
+diff --git a/architectures/simple-monolith/server.ts b/architectures/simple-monolith/server.ts
+index cd1da4d..fd3633f 100644
+--- a/architectures/simple-monolith/server.ts
++++ b/architectures/simple-monolith/server.ts
+@@ -40,6 +40,22 @@ function memberId(members: Member[], value: unknown) {
+   return member.id;
+ }
+ 
++function sameParticipants(left: string[], right: string[]) {
++  return left.every(id => right.includes(id)) && right.every(id => left.includes(id));
++}
++
++function isDuplicateExpense(
++  expenses: RecordGroup['expenses'],
++  candidate: { payerId: string; amount: number; participantIds: string[]; description: string }
++) {
++  return expenses.some(expense =>
++    expense.payerId === candidate.payerId &&
++    expense.amount === candidate.amount &&
++    expense.description.trim() === candidate.description &&
++    sameParticipants(expense.participantIds, candidate.participantIds)
++  );
++}
++
+ function entryAmount(value: unknown, entries: { amount: number }[]) {
+   if (typeof value !== 'number' || !Number.isSafeInteger(value) || value < 1 || value > moneyLimit) {
+     throw new HttpError(400, 'Enter a positive integer amount within the limit.');
+@@ -101,10 +117,14 @@ http(async (req, res) => {
+         throw new HttpError(400, 'Select each participant once.');
+       }
+       const amount = entryAmount(body.amount, group.expenses);
++      const description = text(body.description);
++      if (isDuplicateExpense(group.expenses, { payerId, amount, participantIds, description })) {
++        throw new HttpError(409, 'This expense already exists.');
++      }
+       const base = Math.floor(amount / participantIds.length);
+       const remaining = amount % participantIds.length;
+       record = {
+-        id, createdAt, description: text(body.description), payerId, participantIds, amount,
++        id, createdAt, description, payerId, participantIds, amount,
+         shares: participantIds.map((memberId, index) => ({ memberId, amount: base + Number(index < remaining) }))
+       };
+       group.expenses.push(record);

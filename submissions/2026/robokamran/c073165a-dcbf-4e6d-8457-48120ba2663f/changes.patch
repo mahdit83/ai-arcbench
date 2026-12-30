@@ -1,0 +1,99 @@
+diff --git a/architectures/hexagonal/core/application.ts b/architectures/hexagonal/core/application.ts
+index d0a9406..8b52887 100644
+--- a/architectures/hexagonal/core/application.ts
++++ b/architectures/hexagonal/core/application.ts
+@@ -1,4 +1,4 @@
+-import { balances, recordingAmount, recordName, Rejection, requireIds } from './ledger.ts';
++import { allocate, balances, recordingAmount, recordName, Rejection, requireIds, weightsFor } from './ledger.ts';
+ import type { IdentityPort, LedgerPort, SplitBillPort, StoredGroup } from './ports.ts';
+ 
+ function publicGroup({ id, name, currency, createdAt }: StoredGroup) {
+@@ -47,15 +47,21 @@ export function application(ledger: LedgerPort, identity: IdentityPort): SplitBi
+         throw new Rejection('invalid', 'Select each participant once.');
+       }
+       const amount = recordingAmount(fields.amount, group.expenses);
+-      const count = participantIds.length;
+-      const quotient = Math.floor(amount / count);
+-      const remainder = amount % count;
+-      const shares = participantIds.map((memberId, index) => ({
+-        memberId, amount: quotient + (index < remainder ? 1 : 0)
+-      }));
++      const weights = fields.percentages === undefined ? undefined : weightsFor(group, fields.percentages, participantIds);
++      let shares;
++      if (weights) {
++        shares = allocate(amount, weights);
++      } else {
++        const count = participantIds.length;
++        const quotient = Math.floor(amount / count);
++        const remainder = amount % count;
++        shares = participantIds.map((memberId, index) => ({
++          memberId, amount: quotient + (index < remainder ? 1 : 0)
++        }));
++      }
+       const expense = {
+         id: identity.id(), createdAt: identity.now(), description: recordName(fields.description),
+-        amount, shares, participantIds, payerId
++        amount, shares, participantIds, payerId, ...(weights ? { percentages: weights } : {})
+       };
+       ledger.update({ ...group, expenses: group.expenses.concat(expense) });
+       return expense;
+diff --git a/architectures/hexagonal/core/ledger.ts b/architectures/hexagonal/core/ledger.ts
+index cc58cc6..5935dc7 100644
+--- a/architectures/hexagonal/core/ledger.ts
++++ b/architectures/hexagonal/core/ledger.ts
+@@ -33,6 +33,55 @@ export function recordingAmount(value: unknown, recorded: readonly { amount: num
+   return value;
+ }
+ 
++export type Weight = { memberId: string; basisPoints: number };
++
++const basisPointTotal = 10_000;
++
++function compareIds(a: string, b: string) {
++  return a < b ? -1 : a > b ? 1 : 0;
++}
++
++export function weightsFor(group: StoredGroup, value: unknown, participantIds: string[]): Weight[] {
++  const malformed = () => new Rejection('invalid', 'Enter one percentage per participant.');
++  if (!Array.isArray(value) || value.length !== participantIds.length) throw malformed();
++  const participants = new Set(participantIds);
++  const seen = new Set<string>();
++  const weights = value.map((entry): Weight => {
++    if (!entry || typeof entry !== 'object' || Array.isArray(entry)) throw malformed();
++    const { memberId, basisPoints } = entry as Record<string, unknown>;
++    const [id] = requireIds(group, [memberId]);
++    if (!participants.has(id)) throw new Rejection('invalid', 'Percentages must match the participants.');
++    if (seen.has(id)) throw new Rejection('invalid', 'Each participant may appear once in percentages.');
++    seen.add(id);
++    if (typeof basisPoints !== 'number' || !Number.isInteger(basisPoints) || basisPoints < 1 || basisPoints > basisPointTotal) {
++      throw new Rejection('invalid', 'Enter positive integer basis points.');
++    }
++    return { memberId: id, basisPoints };
++  });
++  const total = weights.reduce((sum, weight) => sum + weight.basisPoints, 0);
++  if (total !== basisPointTotal) throw new Rejection('invalid', 'Percentages must add up to 10000 basis points.');
++  return weights.sort((a, b) => compareIds(a.memberId, b.memberId));
++}
++
++// Largest-remainder allocation in exact integer arithmetic. Returns shares in input order.
++export function allocate(amount: number, weights: readonly Weight[]) {
++  const total = BigInt(amount);
++  const scale = BigInt(basisPointTotal);
++  const parts = weights.map(({ memberId, basisPoints }) => {
++    const product = total * BigInt(basisPoints);
++    return { memberId, amount: product / scale, remainder: product % scale };
++  });
++  let leftover = total - parts.reduce((sum, part) => sum + part.amount, 0n);
++  const byRemainder = [...parts].sort((a, b) =>
++    a.remainder !== b.remainder ? (a.remainder > b.remainder ? -1 : 1) : compareIds(a.memberId, b.memberId));
++  for (const part of byRemainder) {
++    if (leftover === 0n) break;
++    part.amount += 1n;
++    leftover -= 1n;
++  }
++  return parts.map(part => ({ memberId: part.memberId, amount: Number(part.amount) }));
++}
++
+ export function balances(group: StoredGroup): Balance[] {
+   const result = group.members.map(({ id }) => ({ memberId: id, amount: 0 }));
+   const byMember = new Map(result.map(balance => [balance.memberId, balance]));

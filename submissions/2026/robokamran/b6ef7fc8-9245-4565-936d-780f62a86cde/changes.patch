@@ -1,0 +1,36 @@
+diff --git a/architectures/vertical-slice/features/add-expense.ts b/architectures/vertical-slice/features/add-expense.ts
+index 5701e16..05086d8 100644
+--- a/architectures/vertical-slice/features/add-expense.ts
++++ b/architectures/vertical-slice/features/add-expense.ts
+@@ -4,6 +4,13 @@ import { HttpError } from '../../../tooling/http.ts';
+ import type { Route } from '../../../tooling/routing.ts';
+ import { requiredLabel, type Data } from '../data.ts';
+ 
++type ExpenseIdentity = Pick<Expense, 'payerId' | 'amount' | 'participantIds' | 'description'>;
++
++// Participant order is irrelevant; description is trimmed but otherwise compared exactly (case-sensitive).
++function expenseIdentity({ payerId, amount, participantIds, description }: ExpenseIdentity) {
++  return JSON.stringify([payerId, amount, [...participantIds].sort(), description.trim()]);
++}
++
+ export function addExpense(data: Data): Route {
+   return {
+     method: 'POST', path: '/groups/:groupId/expenses', status: 201, parseBody: true,
+@@ -26,10 +33,16 @@ export function addExpense(data: Data): Route {
+       if (group.expenses.reduce((total, expense) => total + expense.amount, amount) > moneyLimit) {
+         throw new HttpError(409, 'Group amount limit reached.');
+       }
++      const description = requiredLabel(body.description);
++      // Check and write below run without an await in between, so concurrent requests cannot both pass this check.
++      const key = expenseIdentity({ payerId, amount, participantIds, description });
++      if (group.expenses.some(expense => expenseIdentity(expense) === key)) {
++        throw new HttpError(409, 'This expense was already recorded.');
++      }
+       const whole = Math.trunc(amount / participantIds.length);
+       const remainder = amount - whole * participantIds.length;
+       const expense: Expense = {
+-        id: randomUUID(), createdAt: new Date().toISOString(), description: requiredLabel(body.description),
++        id: randomUUID(), createdAt: new Date().toISOString(), description,
+         payerId, participantIds, amount,
+         shares: participantIds.map((memberId, index) => ({ memberId, amount: index < remainder ? whole + 1 : whole }))
+       };

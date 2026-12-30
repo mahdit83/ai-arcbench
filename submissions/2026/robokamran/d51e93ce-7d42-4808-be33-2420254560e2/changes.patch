@@ -1,0 +1,39 @@
+diff --git a/architectures/layered/service.ts b/architectures/layered/service.ts
+index 04e880d..2737b06 100644
+--- a/architectures/layered/service.ts
++++ b/architectures/layered/service.ts
+@@ -38,6 +38,17 @@ function positiveAmount(value: unknown, ledger: readonly { amount: number }[]) {
+   return value;
+ }
+ 
++function isDuplicateExpense(
++  existing: Expense,
++  candidate: { payerId: string; amount: number; participantIds: readonly string[]; description: string }
++) {
++  if (existing.payerId !== candidate.payerId || existing.amount !== candidate.amount) return false;
++  if (existing.description.trim() !== candidate.description) return false;
++  const existingParticipants = [...existing.participantIds].sort();
++  return existingParticipants.length === candidate.participantIds.length &&
++    existingParticipants.every((id, index) => id === candidate.participantIds[index]);
++}
++
+ function ledgerBalances(group: StoredGroup) {
+   const ledger = new Map<string, number>();
+   for (const { id } of group.members) ledger.set(id, 0);
+@@ -98,10 +109,15 @@ export function createService(repository: Repository) {
+       }
+       const participantIds = [...participants].sort();
+       const amount = positiveAmount(input.amount, group.expenses);
++      const description = requiredText(input.description);
++      // Synchronous from load to save: no other request can interleave within this process.
++      if (group.expenses.some(existing => isDuplicateExpense(existing, { payerId, amount, participantIds, description }))) {
++        throw new ServiceError('conflict', 'An identical expense already exists in this group.');
++      }
+       let remainder = amount % participantIds.length;
+       const quotient = (amount - remainder) / participantIds.length;
+       const expense: Expense = {
+-        id: randomUUID(), createdAt: new Date().toISOString(), description: requiredText(input.description),
++        id: randomUUID(), createdAt: new Date().toISOString(), description,
+         amount, payerId, participantIds,
+         shares: participantIds.map(memberId => {
+           const extra = remainder > 0 ? 1 : 0;

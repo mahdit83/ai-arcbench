@@ -1,0 +1,84 @@
+diff --git a/architectures/simple-monolith/server.ts b/architectures/simple-monolith/server.ts
+index cd1da4d..a030a6a 100644
+--- a/architectures/simple-monolith/server.ts
++++ b/architectures/simple-monolith/server.ts
+@@ -40,6 +40,61 @@ function memberId(members: Member[], value: unknown) {
+   return member.id;
+ }
+ 
++type Percentage = { memberId: string; basisPoints: number };
++const wholeBasisPoints = 10_000;
++
++function byMemberId(left: string, right: string) {
++  return left < right ? -1 : left > right ? 1 : 0;
++}
++
++function percentages(value: unknown, participantIds: string[]): Percentage[] {
++  if (!Array.isArray(value)) throw new HttpError(400, 'Enter a weight for each participant.');
++  const participants = new Set(participantIds);
++  const seen = new Set<string>();
++  const entries = value.map((entry): Percentage => {
++    if (!entry || typeof entry !== 'object' || Array.isArray(entry)) {
++      throw new HttpError(400, 'Enter each weight as a member and basis points.');
++    }
++    const { memberId: id, basisPoints } = entry as Record<string, unknown>;
++    if (typeof id !== 'string' || !participants.has(id)) {
++      throw new HttpError(400, 'Weights must name only participants.');
++    }
++    if (seen.has(id)) throw new HttpError(400, 'Enter each participant weight once.');
++    seen.add(id);
++    if (typeof basisPoints !== 'number' || !Number.isSafeInteger(basisPoints) ||
++        basisPoints < 1 || basisPoints > wholeBasisPoints) {
++      throw new HttpError(400, 'Enter positive integer basis points.');
++    }
++    return { memberId: id, basisPoints };
++  });
++  if (entries.length !== participantIds.length) {
++    throw new HttpError(400, 'Enter exactly one weight per participant.');
++  }
++  const total = entries.reduce((sum, entry) => sum + entry.basisPoints, 0);
++  if (total !== wholeBasisPoints) throw new HttpError(400, 'Weights must add up to 10000 basis points.');
++  return entries.sort((left, right) => byMemberId(left.memberId, right.memberId));
++}
++
++// Exact integer allocation: floor each proportional share, then give leftover minor units
++// to the largest fractional remainders, breaking ties by ascending member ID.
++function allocate(amount: number, weights: Percentage[]): { memberId: string; amount: number }[] {
++  const total = BigInt(amount);
++  const whole = BigInt(wholeBasisPoints);
++  const parts = weights.map(({ memberId, basisPoints }) => {
++    const product = total * BigInt(basisPoints);
++    return { memberId, units: product / whole, remainder: product % whole };
++  });
++  let leftover = total - parts.reduce((sum, part) => sum + part.units, 0n);
++  const ranked = [...parts].sort((left, right) =>
++    left.remainder === right.remainder ? byMemberId(left.memberId, right.memberId) : left.remainder > right.remainder ? -1 : 1);
++  for (const part of ranked) {
++    if (leftover === 0n) break;
++    part.units += 1n;
++    leftover -= 1n;
++  }
++  return parts.map(({ memberId, units }) => ({ memberId, amount: Number(units) }));
++}
++
+ function entryAmount(value: unknown, entries: { amount: number }[]) {
+   if (typeof value !== 'number' || !Number.isSafeInteger(value) || value < 1 || value > moneyLimit) {
+     throw new HttpError(400, 'Enter a positive integer amount within the limit.');
+@@ -101,11 +156,15 @@ http(async (req, res) => {
+         throw new HttpError(400, 'Select each participant once.');
+       }
+       const amount = entryAmount(body.amount, group.expenses);
++      const weights = body.percentages === undefined ? undefined : percentages(body.percentages, participantIds);
+       const base = Math.floor(amount / participantIds.length);
+       const remaining = amount % participantIds.length;
++      const shares = weights
++        ? allocate(amount, weights)
++        : participantIds.map((memberId, index) => ({ memberId, amount: base + Number(index < remaining) }));
+       record = {
+-        id, createdAt, description: text(body.description), payerId, participantIds, amount,
+-        shares: participantIds.map((memberId, index) => ({ memberId, amount: base + Number(index < remaining) }))
++        id, createdAt, description: text(body.description), payerId, participantIds, amount, shares,
++        ...(weights ? { percentages: weights } : {})
+       };
+       group.expenses.push(record);
+       break;

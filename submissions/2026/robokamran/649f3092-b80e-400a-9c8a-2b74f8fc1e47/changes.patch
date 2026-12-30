@@ -1,0 +1,93 @@
+diff --git a/architectures/clean/entities/group.ts b/architectures/clean/entities/group.ts
+index 8beb2f2..45a8a9f 100644
+--- a/architectures/clean/entities/group.ts
++++ b/architectures/clean/entities/group.ts
+@@ -59,6 +59,62 @@ export function balancesFor(ledger: Ledger) {
+   return amounts;
+ }
+ 
++const basisPointTotal = 10_000;
++
++function byMemberId(a: string, b: string) {
++  return a < b ? -1 : a > b ? 1 : 0;
++}
++
++function percentageEntries(ledger: Ledger, input: unknown, participantIds: string[]) {
++  if (!Array.isArray(input)) throw new RuleError('invalid', 'Enter percentages as an array.');
++  if (input.length !== participantIds.length) {
++    throw new RuleError('invalid', 'Enter exactly one percentage per participant.');
++  }
++  const seen = new Set<string>();
++  const entries = input.map(entry => {
++    if (!entry || typeof entry !== 'object' || Array.isArray(entry)) {
++      throw new RuleError('invalid', 'Enter each percentage as a member and basis points pair.');
++    }
++    const { memberId: rawMemberId, basisPoints } = entry as Record<string, unknown>;
++    if (typeof basisPoints !== 'number' || !Number.isSafeInteger(basisPoints) || basisPoints < 1) {
++      throw new RuleError('invalid', 'Enter positive integer basis points.');
++    }
++    const memberId = groupMember(ledger, rawMemberId);
++    if (!participantIds.includes(memberId)) {
++      throw new RuleError('invalid', 'Percentages must match the participants.');
++    }
++    if (seen.has(memberId)) throw new RuleError('invalid', 'Enter each participant percentage once.');
++    seen.add(memberId);
++    return { memberId, basisPoints };
++  });
++  const total = entries.reduce((sum, entry) => sum + entry.basisPoints, 0);
++  if (total !== basisPointTotal) {
++    throw new RuleError('invalid', 'Percentages must add up to 10000 basis points.');
++  }
++  return entries.sort((a, b) => byMemberId(a.memberId, b.memberId));
++}
++
++// Exact integer allocation: floor each share, then hand leftover minor units to
++// the largest fractional remainders (ties broken by ascending member ID).
++function proportionalShares(amount: number, weights: { memberId: string; basisPoints: number }[]) {
++  const total = BigInt(amount);
++  const scale = BigInt(basisPointTotal);
++  const parts = weights.map(({ memberId, basisPoints }) => {
++    const product = total * BigInt(basisPoints);
++    return { memberId, floor: product / scale, remainder: product % scale };
++  });
++  let leftover = total - parts.reduce((sum, part) => sum + part.floor, 0n);
++  const ranked = [...parts].sort((a, b) =>
++    a.remainder !== b.remainder ? (a.remainder > b.remainder ? -1 : 1) : byMemberId(a.memberId, b.memberId)
++  );
++  for (const part of ranked) {
++    if (leftover === 0n) break;
++    part.floor += 1n;
++    leftover -= 1n;
++  }
++  return parts.map(({ memberId, floor }) => ({ memberId, amount: Number(floor) }));
++}
++
+ export function defineExpense(ledger: Ledger, input: Record<string, unknown>, identity: Pick<Expense, 'id' | 'createdAt'>): Expense {
+   const payerId = groupMember(ledger, input.payerId);
+   if (!Array.isArray(input.participantIds) || !input.participantIds.length) {
+@@ -69,13 +125,18 @@ export function defineExpense(ledger: Ledger, input: Record<string, unknown>, id
+     throw new RuleError('invalid', 'Select each participant once.');
+   }
+   const amount = amountWithRoom(input.amount, ledger.expenses);
+-  const size = participantIds.length;
+-  return {
+-    ...identity, description: label(input.description), payerId, participantIds, amount,
+-    shares: participantIds.map((memberId, index) => ({
+-      memberId, amount: Math.floor((amount + size - 1 - index) / size)
+-    }))
+-  };
++  const base = { ...identity, description: label(input.description), payerId, participantIds, amount };
++  if (input.percentages === undefined) {
++    const size = participantIds.length;
++    return {
++      ...base,
++      shares: participantIds.map((memberId, index) => ({
++        memberId, amount: Math.floor((amount + size - 1 - index) / size)
++      }))
++    };
++  }
++  const percentages = percentageEntries(ledger, input.percentages, participantIds);
++  return { ...base, shares: proportionalShares(amount, percentages), percentages };
+ }
+ 
+ export function defineSettlement(ledger: Ledger, input: Record<string, unknown>, identity: Pick<Settlement, 'id' | 'createdAt'>): Settlement {

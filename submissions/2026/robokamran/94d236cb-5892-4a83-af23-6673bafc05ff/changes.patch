@@ -1,0 +1,29 @@
+diff --git a/architectures/modular-monolith/modules/expenses/index.ts b/architectures/modular-monolith/modules/expenses/index.ts
+index b9e400c..1973ab1 100644
+--- a/architectures/modular-monolith/modules/expenses/index.ts
++++ b/architectures/modular-monolith/modules/expenses/index.ts
+@@ -29,6 +29,8 @@ export function expensesModule(store: State['expenses'], groups: Pick<Groups, 'm
+       }
+       const description = typeof input.description === 'string' ? input.description.trim() : '';
+       if (!description || Array.from(description).length > 100) throw new ModuleError(400, 'Enter 1–100 characters.');
++      const identity = duplicateKey({ payerId, participantIds, amount, description });
++      if (history.some(entry => duplicateKey(entry) === identity)) throw new ModuleError(409, 'Duplicate expense.');
+ 
+       let extra = amount % participantIds.length;
+       const equalShare = (amount - extra) / participantIds.length;
+@@ -40,4 +42,15 @@ export function expensesModule(store: State['expenses'], groups: Pick<Groups, 'm
+   };
+ }
+ 
++// Duplicate identity: payer, integer amount, participant set (order-independent),
++// and description after trimming surrounding whitespace (case-sensitive).
++function duplicateKey(entry: Pick<Expense, 'payerId' | 'participantIds' | 'amount' | 'description'>) {
++  return JSON.stringify([
++    entry.payerId,
++    entry.amount,
++    [...new Set(entry.participantIds)].sort(),
++    entry.description.trim()
++  ]);
++}
++
+ export type Expenses = ReturnType<typeof expensesModule>;
