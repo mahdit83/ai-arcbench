@@ -1,0 +1,36 @@
+diff --git a/architectures/layered/service.ts b/architectures/layered/service.ts
+index 04e880d..5dc4a62 100644
+--- a/architectures/layered/service.ts
++++ b/architectures/layered/service.ts
+@@ -38,6 +38,12 @@ function positiveAmount(value: unknown, ledger: readonly { amount: number }[]) {
+   return value;
+ }
+ 
++function sameParticipants(left: readonly string[], right: readonly string[]) {
++  const a = new Set(left);
++  const b = new Set(right);
++  return a.size === b.size && [...a].every(id => b.has(id));
++}
++
+ function ledgerBalances(group: StoredGroup) {
+   const ledger = new Map<string, number>();
+   for (const { id } of group.members) ledger.set(id, 0);
+@@ -98,10 +104,17 @@ export function createService(repository: Repository) {
+       }
+       const participantIds = [...participants].sort();
+       const amount = positiveAmount(input.amount, group.expenses);
++      const description = requiredText(input.description);
++      const duplicate = group.expenses.some(existing =>
++        existing.payerId === payerId &&
++        existing.amount === amount &&
++        existing.description.trim() === description &&
++        sameParticipants(existing.participantIds, participantIds));
++      if (duplicate) throw new ServiceError('conflict', 'An identical expense already exists.');
+       let remainder = amount % participantIds.length;
+       const quotient = (amount - remainder) / participantIds.length;
+       const expense: Expense = {
+-        id: randomUUID(), createdAt: new Date().toISOString(), description: requiredText(input.description),
++        id: randomUUID(), createdAt: new Date().toISOString(), description,
+         amount, payerId, participantIds,
+         shares: participantIds.map(memberId => {
+           const extra = remainder > 0 ? 1 : 0;

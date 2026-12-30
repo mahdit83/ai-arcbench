@@ -1,0 +1,44 @@
+diff --git a/architectures/simple-monolith/server.ts b/architectures/simple-monolith/server.ts
+index cd1da4d..5d60854 100644
+--- a/architectures/simple-monolith/server.ts
++++ b/architectures/simple-monolith/server.ts
+@@ -40,6 +40,22 @@ function memberId(members: Member[], value: unknown) {
+   return member.id;
+ }
+ 
++function sameParticipants(left: string[], right: string[]) {
++  const a = [...left].sort();
++  const b = [...right].sort();
++  return a.length === b.length && a.every((id, index) => id === b[index]);
++}
++
++function isDuplicateExpense(
++  expense: { payerId: string; amount: number; participantIds: string[]; description: string },
++  candidate: { payerId: string; amount: number; participantIds: string[]; description: string }
++) {
++  return expense.payerId === candidate.payerId &&
++    expense.amount === candidate.amount &&
++    sameParticipants(expense.participantIds, candidate.participantIds) &&
++    expense.description.trim() === candidate.description;
++}
++
+ function entryAmount(value: unknown, entries: { amount: number }[]) {
+   if (typeof value !== 'number' || !Number.isSafeInteger(value) || value < 1 || value > moneyLimit) {
+     throw new HttpError(400, 'Enter a positive integer amount within the limit.');
+@@ -101,10 +117,15 @@ http(async (req, res) => {
+         throw new HttpError(400, 'Select each participant once.');
+       }
+       const amount = entryAmount(body.amount, group.expenses);
++      const description = text(body.description);
++      const candidate = { payerId, amount, participantIds, description };
++      if (group.expenses.some(expense => isDuplicateExpense(expense, candidate))) {
++        throw new HttpError(409, 'Duplicate expense in this group.');
++      }
+       const base = Math.floor(amount / participantIds.length);
+       const remaining = amount % participantIds.length;
+       record = {
+-        id, createdAt, description: text(body.description), payerId, participantIds, amount,
++        id, createdAt, description, payerId, participantIds, amount,
+         shares: participantIds.map((memberId, index) => ({ memberId, amount: base + Number(index < remaining) }))
+       };
+       group.expenses.push(record);

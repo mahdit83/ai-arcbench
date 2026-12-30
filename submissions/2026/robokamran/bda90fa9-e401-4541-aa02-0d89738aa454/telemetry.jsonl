@@ -1,0 +1,1 @@
+{"type":"result","agent":"claude-code","agentOutcome":"completed","wallMs":105338,"apiMs":104304,"inputTokens":16,"outputTokens":26368,"cacheReadTokens":149910,"cacheWriteTokens":30919,"costUsd":0.020868499999999998,"turns":17,"toolCalls":16,"permissionModeObserved":"acceptEdits","permissionDenials":0,"modelsObserved":["claude-haiku-5-5"]}

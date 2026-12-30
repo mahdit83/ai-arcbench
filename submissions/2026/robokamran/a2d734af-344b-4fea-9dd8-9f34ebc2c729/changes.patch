@@ -1,0 +1,213 @@
+diff --git a/architectures/clean/adapters/http.ts b/architectures/clean/adapters/http.ts
+index 333682e..76c37fc 100644
+--- a/architectures/clean/adapters/http.ts
++++ b/architectures/clean/adapters/http.ts
+@@ -1,30 +1,70 @@
+-import { HttpError } from '../../../tooling/http.ts';
+-import { serveRoutes, type Route } from '../../../tooling/routing.ts';
++import { http, HttpError, json, jsonBody } from '../../../tooling/http.ts';
+ import { RuleError } from '../entities/group.ts';
+ import type { splitBill } from '../use-cases/split-bill.ts';
+ 
+-const errorStatus = { invalid: 400, missing: 404, conflict: 409 };
++const errorStatus = { invalid: 400, missing: 404, conflict: 409 } as const;
+ 
+-export function cleanHttp(architecture: string, app: ReturnType<typeof splitBill>) {
++type App = ReturnType<typeof splitBill>;
++type Params = Record<string, string>;
++type Body = Record<string, unknown>;
++
++// The shared tooling router only knows `:groupId` and GET/POST, so the clean adapter routes itself.
++type Route = {
++  method: 'GET' | 'POST' | 'PUT';
++  path: string;
++  status: 200 | 201;
++  parseBody?: boolean;
++  handle: (params: Params, body: Body) => unknown;
++};
++
++function match(pattern: string, pathname: string): Params | undefined {
++  const expected = pattern.split('/');
++  const actual = pathname.split('/');
++  if (expected.length !== actual.length) return undefined;
++  const params: Params = {};
++  for (const [index, part] of expected.entries()) {
++    if (part.startsWith(':')) {
++      if (!actual[index]) return undefined;
++      params[part.slice(1)] = actual[index];
++    } else if (part !== actual[index]) {
++      return undefined;
++    }
++  }
++  return params;
++}
++
++export function cleanHttp(architecture: string, app: App) {
+   const routes: Route[] = [
+-    { method: 'GET', path: '/groups', status: 200, handle: app.listGroups },
++    { method: 'GET', path: '/groups', status: 200, handle: () => app.listGroups() },
+     { method: 'GET', path: '/groups/:groupId', status: 200, handle: ({ groupId }) => app.getGroup(groupId) },
+-    { method: 'POST', path: '/groups', status: 201, parseBody: true, handle: ({ body }) => app.createGroup(body) },
+-    { method: 'POST', path: '/groups/:groupId/members', status: 201, parseBody: true, handle: ({ groupId, body }) => app.addMember(groupId, body) },
+-    { method: 'POST', path: '/groups/:groupId/expenses', status: 201, parseBody: true, handle: ({ groupId, body }) => app.addExpense(groupId, body) },
+-    { method: 'POST', path: '/groups/:groupId/settlements', status: 201, parseBody: true, handle: ({ groupId, body }) => app.addSettlement(groupId, body) },
+-    { method: 'POST', path: '/demo/reset', status: 200, handle: app.reset }
++    { method: 'POST', path: '/groups', status: 201, parseBody: true, handle: (_, body) => app.createGroup(body) },
++    { method: 'POST', path: '/groups/:groupId/members', status: 201, parseBody: true, handle: ({ groupId }, body) => app.addMember(groupId, body) },
++    { method: 'POST', path: '/groups/:groupId/expenses', status: 201, parseBody: true, handle: ({ groupId }, body) => app.addExpense(groupId, body) },
++    { method: 'PUT', path: '/groups/:groupId/expenses/:expenseId', status: 200, parseBody: true, handle: ({ groupId, expenseId }, body) => app.editExpense(groupId, expenseId, body) },
++    { method: 'POST', path: '/groups/:groupId/expenses/:expenseId/reverse', status: 200, handle: ({ groupId, expenseId }) => app.reverseExpense(groupId, expenseId) },
++    { method: 'POST', path: '/groups/:groupId/settlements', status: 201, parseBody: true, handle: ({ groupId }, body) => app.addSettlement(groupId, body) },
++    { method: 'POST', path: '/demo/reset', status: 200, handle: () => app.reset() }
+   ];
+ 
+-  return serveRoutes(architecture, routes.map(route => ({
+-    ...route,
+-    handle(input) {
++  return http(async (request, response) => {
++    const pathname = new URL(request.url ?? '/', 'http://localhost').pathname;
++    if (request.method === 'GET' && pathname === '/health') {
++      return json(response, 200, { status: 'ok', architecture });
++    }
++    for (const route of routes) {
++      if (route.method !== request.method) continue;
++      const params = match(route.path, pathname);
++      if (!params) continue;
++      const body = route.parseBody ? await jsonBody(request) : {};
++      let result: unknown;
+       try {
+-        return route.handle(input);
++        result = route.handle(params, body);
+       } catch (error) {
+         if (error instanceof RuleError) throw new HttpError(errorStatus[error.kind], error.message);
+         throw error;
+       }
++      return json(response, route.status, result);
+     }
+-  })));
++    throw new HttpError(404, 'Route not found.');
++  });
+ }
+diff --git a/architectures/clean/entities/group.ts b/architectures/clean/entities/group.ts
+index 8beb2f2..8228278 100644
+--- a/architectures/clean/entities/group.ts
++++ b/architectures/clean/entities/group.ts
+@@ -1,6 +1,17 @@
+ import { moneyLimit, type Expense, type Group, type GroupDetail, type Settlement } from '../../../specification/contract.ts';
+ 
+-export type Ledger = Omit<GroupDetail, 'balances'>;
++export type ExpenseRevision = Pick<Expense, 'description' | 'payerId' | 'participantIds' | 'amount' | 'shares'> & {
++  replacedAt: string;
++};
++
++// Expenses are never deleted. A reversed expense keeps `reversedAt` and stops contributing to balances.
++// An edited expense keeps the superseded versions in `revisions`, oldest first.
++export type StoredExpense = Expense & {
++  reversedAt?: string;
++  revisions?: ExpenseRevision[];
++};
++
++export type Ledger = Omit<GroupDetail, 'balances' | 'expenses'> & { expenses: StoredExpense[] };
+ 
+ export class RuleError extends Error {
+   readonly kind: 'invalid' | 'missing' | 'conflict';
+@@ -16,6 +27,10 @@ export function groupSummary(group: Ledger): Group {
+   return { id, name, currency, createdAt };
+ }
+ 
++export function isActive(expense: StoredExpense) {
++  return expense.reversedAt === undefined;
++}
++
+ export function label(value: unknown) {
+   const name = typeof value === 'string' ? value.trim() : '';
+   if (!name.length || Array.from(name).length > 100) throw new RuleError('invalid', 'Enter 1–100 characters.');
+@@ -49,6 +64,7 @@ export function balancesFor(ledger: Ledger) {
+   const amounts = new Map(ledger.members.map(({ id }) => [id, 0]));
+   const record = (id: string, amount: number) => amounts.set(id, amounts.get(id)! + amount);
+   for (const expense of ledger.expenses) {
++    if (!isActive(expense)) continue;
+     record(expense.payerId, expense.amount);
+     for (const share of expense.shares) record(share.memberId, -share.amount);
+   }
+@@ -59,6 +75,8 @@ export function balancesFor(ledger: Ledger) {
+   return amounts;
+ }
+ 
++// `ledger.expenses` is the set counted against the cap. Callers editing an expense pass the
++// ledger without that expense so the replacement amount is counted in its place.
+ export function defineExpense(ledger: Ledger, input: Record<string, unknown>, identity: Pick<Expense, 'id' | 'createdAt'>): Expense {
+   const payerId = groupMember(ledger, input.payerId);
+   if (!Array.isArray(input.participantIds) || !input.participantIds.length) {
+@@ -68,7 +86,7 @@ export function defineExpense(ledger: Ledger, input: Record<string, unknown>, id
+   if (participantIds.some((id, index) => participantIds[index - 1] === id)) {
+     throw new RuleError('invalid', 'Select each participant once.');
+   }
+-  const amount = amountWithRoom(input.amount, ledger.expenses);
++  const amount = amountWithRoom(input.amount, ledger.expenses.filter(isActive));
+   const size = participantIds.length;
+   return {
+     ...identity, description: label(input.description), payerId, participantIds, amount,
+diff --git a/architectures/clean/use-cases/split-bill.ts b/architectures/clean/use-cases/split-bill.ts
+index f6ac699..434a570 100644
+--- a/architectures/clean/use-cases/split-bill.ts
++++ b/architectures/clean/use-cases/split-bill.ts
+@@ -1,4 +1,4 @@
+-import { balancesFor, currencyCode, defineExpense, defineSettlement, groupSummary, label, RuleError, type Ledger } from '../entities/group.ts';
++import { balancesFor, currencyCode, defineExpense, defineSettlement, groupSummary, label, RuleError, type ExpenseRevision, type Ledger, type StoredExpense } from '../entities/group.ts';
+ 
+ export interface GroupGateway {
+   list(): Ledger[];
+@@ -6,6 +6,11 @@ export interface GroupGateway {
+   restoreDemo(): Ledger[];
+ }
+ 
++function revisionOf(expense: StoredExpense, replacedAt: string): ExpenseRevision {
++  const { description, payerId, participantIds, amount, shares } = expense;
++  return { description, payerId, participantIds, amount, shares, replacedAt };
++}
++
+ export function splitBill(gateway: GroupGateway, nextId: () => string, timestamp: () => string) {
+   const identity = () => ({ id: nextId(), createdAt: timestamp() });
+ 
+@@ -15,6 +20,13 @@ export function splitBill(gateway: GroupGateway, nextId: () => string, timestamp
+     return group;
+   }
+ 
++  function selectExpense(group: Ledger, expenseId: string) {
++    const expense = group.expenses.find(candidate => candidate.id === expenseId);
++    if (!expense) throw new RuleError('missing', 'Expense not found.');
++    if (expense.reversedAt !== undefined) throw new RuleError('conflict', 'Expense has been reversed.');
++    return expense;
++  }
++
+   function replace(group: Ledger) {
+     gateway.save(gateway.list().map(candidate => candidate.id === group.id ? group : candidate));
+   }
+@@ -49,6 +61,26 @@ export function splitBill(gateway: GroupGateway, nextId: () => string, timestamp
+       replace({ ...group, expenses: [...group.expenses, expense] });
+       return expense;
+     },
++    editExpense(id: string, expenseId: string, input: Record<string, unknown>): StoredExpense {
++      const group = select(id);
++      const current = selectExpense(group, expenseId);
++      // Validate against the group without the expense being replaced, so its old amount leaves the cap.
++      const others: Ledger = { ...group, expenses: group.expenses.filter(candidate => candidate.id !== expenseId) };
++      const definition = defineExpense(others, input, { id: current.id, createdAt: current.createdAt });
++      const edited: StoredExpense = {
++        ...definition,
++        revisions: [...(current.revisions ?? []), revisionOf(current, timestamp())]
++      };
++      replace({ ...group, expenses: group.expenses.map(candidate => candidate.id === expenseId ? edited : candidate) });
++      return edited;
++    },
++    reverseExpense(id: string, expenseId: string): StoredExpense & { reversedAt: string } {
++      const group = select(id);
++      const current = selectExpense(group, expenseId);
++      const reversed = { ...current, reversedAt: timestamp() };
++      replace({ ...group, expenses: group.expenses.map(candidate => candidate.id === expenseId ? reversed : candidate) });
++      return reversed;
++    },
+     addSettlement(id: string, input: Record<string, unknown>) {
+       const group = select(id);
+       const settlement = defineSettlement(group, input, identity());

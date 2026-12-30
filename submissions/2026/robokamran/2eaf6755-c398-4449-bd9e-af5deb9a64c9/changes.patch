@@ -1,0 +1,32 @@
+diff --git a/architectures/simple-monolith/server.ts b/architectures/simple-monolith/server.ts
+index cd1da4d..6ff6d68 100644
+--- a/architectures/simple-monolith/server.ts
++++ b/architectures/simple-monolith/server.ts
+@@ -40,6 +40,10 @@ function memberId(members: Member[], value: unknown) {
+   return member.id;
+ }
+ 
++function expenseKey(expense: { payerId: string; amount: number; participantIds: string[]; description: string }) {
++  return JSON.stringify([expense.payerId, expense.amount, [...expense.participantIds].sort(), expense.description.trim()]);
++}
++
+ function entryAmount(value: unknown, entries: { amount: number }[]) {
+   if (typeof value !== 'number' || !Number.isSafeInteger(value) || value < 1 || value > moneyLimit) {
+     throw new HttpError(400, 'Enter a positive integer amount within the limit.');
+@@ -101,10 +105,15 @@ http(async (req, res) => {
+         throw new HttpError(400, 'Select each participant once.');
+       }
+       const amount = entryAmount(body.amount, group.expenses);
++      const description = text(body.description);
++      const key = expenseKey({ payerId, amount, participantIds, description });
++      if (group.expenses.some(expense => expenseKey(expense) === key)) {
++        throw new HttpError(409, 'This expense was already recorded.');
++      }
+       const base = Math.floor(amount / participantIds.length);
+       const remaining = amount % participantIds.length;
+       record = {
+-        id, createdAt, description: text(body.description), payerId, participantIds, amount,
++        id, createdAt, description, payerId, participantIds, amount,
+         shares: participantIds.map((memberId, index) => ({ memberId, amount: base + Number(index < remaining) }))
+       };
+       group.expenses.push(record);

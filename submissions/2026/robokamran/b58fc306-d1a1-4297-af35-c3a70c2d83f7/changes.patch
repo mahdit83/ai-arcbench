@@ -1,0 +1,43 @@
+diff --git a/architectures/clean/entities/group.ts b/architectures/clean/entities/group.ts
+index 8beb2f2..e9bc7da 100644
+--- a/architectures/clean/entities/group.ts
++++ b/architectures/clean/entities/group.ts
+@@ -59,6 +59,20 @@ export function balancesFor(ledger: Ledger) {
+   return amounts;
+ }
+ 
++function sameParticipants(a: readonly string[], b: readonly string[]) {
++  if (a.length !== b.length) return false;
++  const left = [...a].sort();
++  const right = [...b].sort();
++  return left.every((id, index) => id === right[index]);
++}
++
++function sameExpense(a: Expense, b: Expense) {
++  return a.payerId === b.payerId
++    && a.amount === b.amount
++    && a.description.trim() === b.description.trim()
++    && sameParticipants(a.participantIds, b.participantIds);
++}
++
+ export function defineExpense(ledger: Ledger, input: Record<string, unknown>, identity: Pick<Expense, 'id' | 'createdAt'>): Expense {
+   const payerId = groupMember(ledger, input.payerId);
+   if (!Array.isArray(input.participantIds) || !input.participantIds.length) {
+@@ -70,12 +84,16 @@ export function defineExpense(ledger: Ledger, input: Record<string, unknown>, id
+   }
+   const amount = amountWithRoom(input.amount, ledger.expenses);
+   const size = participantIds.length;
+-  return {
++  const expense: Expense = {
+     ...identity, description: label(input.description), payerId, participantIds, amount,
+     shares: participantIds.map((memberId, index) => ({
+       memberId, amount: Math.floor((amount + size - 1 - index) / size)
+     }))
+   };
++  if (ledger.expenses.some(previous => sameExpense(previous, expense))) {
++    throw new RuleError('conflict', 'This expense has already been recorded.');
++  }
++  return expense;
+ }
+ 
+ export function defineSettlement(ledger: Ledger, input: Record<string, unknown>, identity: Pick<Settlement, 'id' | 'createdAt'>): Settlement {

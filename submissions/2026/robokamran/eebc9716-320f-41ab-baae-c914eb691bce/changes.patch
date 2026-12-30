@@ -1,0 +1,154 @@
+diff --git a/architectures/simple-monolith/server.ts b/architectures/simple-monolith/server.ts
+index cd1da4d..c0770aa 100644
+--- a/architectures/simple-monolith/server.ts
++++ b/architectures/simple-monolith/server.ts
+@@ -1,21 +1,31 @@
+ import { randomUUID } from 'node:crypto';
+-import { moneyLimit, type GroupDetail, type Group, type Member } from '../../specification/contract.ts';
++import { moneyLimit, type Balance, type Expense, type Group, type GroupDetail, type Member } from '../../specification/contract.ts';
+ import { demo } from '../../specification/demo.ts';
+ import { http, HttpError, json, jsonBody } from '../../tooling/http.ts';
+ import { backendOptions, openSnapshot } from '../../tooling/storage.ts';
+ 
++type Body = Record<string, unknown>;
++type ExpenseFields = Pick<Expense, 'description' | 'payerId' | 'participantIds' | 'amount' | 'shares'>;
++// A superseded version of an expense, kept so edits leave a history trail.
++type Revision = ExpenseFields & { supersededAt: string };
++// Backend-only ledger state layered on the shared contract types.
++type LedgerExpense = Expense & { reversedAt?: string; revisions?: Revision[] };
++type LedgerGroup = Omit<GroupDetail, 'balances' | 'expenses'> & { expenses: LedgerExpense[] };
++
+ const architecture = 'simple-monolith';
+ const options = backendOptions(architecture, 4311);
+-const store = openSnapshot(options.data, demo);
+-type RecordGroup = ReturnType<typeof demo>[number];
++const store = openSnapshot<LedgerGroup[]>(options.data, demo);
++const expenseRoute = /^\/groups\/([^/]+)\/expenses\/([^/]+)(\/reverse)?$/;
+ 
+ function header({ id, name, currency, createdAt }: Group): Group {
+   return { id, name, currency, createdAt };
+ }
+ 
+-function balances(group: RecordGroup): GroupDetail['balances'] {
++// Reversed expenses stay in history but contribute nothing to balances.
++function balances(group: LedgerGroup): Balance[] {
+   const amounts = new Map(group.members.map(member => [member.id, 0]));
+   for (const expense of group.expenses) {
++    if (expense.reversedAt) continue;
+     amounts.set(expense.payerId, amounts.get(expense.payerId)! + expense.amount);
+     for (const share of expense.shares) {
+       amounts.set(share.memberId, amounts.get(share.memberId)! - share.amount);
+@@ -40,14 +50,37 @@ function memberId(members: Member[], value: unknown) {
+   return member.id;
+ }
+ 
+-function entryAmount(value: unknown, entries: { amount: number }[]) {
++function amountValue(value: unknown) {
+   if (typeof value !== 'number' || !Number.isSafeInteger(value) || value < 1 || value > moneyLimit) {
+     throw new HttpError(400, 'Enter a positive integer amount within the limit.');
+   }
+-  if (entries.reduce((total, entry) => total + entry.amount, 0) + value > moneyLimit) {
++  return value;
++}
++
++function capped(entries: { amount: number }[], amount: number) {
++  if (entries.reduce((total, entry) => total + entry.amount, 0) + amount > moneyLimit) {
+     throw new HttpError(409, 'Group amount limit reached.');
+   }
+-  return value;
++}
++
++// Validates an expense payload and computes its deterministic equal split.
++// `replacing` names the expense being edited so its old amount is not counted twice.
++function expenseFields(group: LedgerGroup, body: Body, replacing?: string): ExpenseFields {
++  const payerId = memberId(group.members, body.payerId);
++  if (!Array.isArray(body.participantIds) || !body.participantIds.length) {
++    throw new HttpError(400, 'Select participants.');
++  }
++  const participantIds = body.participantIds.map(value => memberId(group.members, value)).sort();
++  if (new Set(participantIds).size !== participantIds.length) {
++    throw new HttpError(400, 'Select each participant once.');
++  }
++  const amount = amountValue(body.amount);
++  capped(group.expenses.filter(item => !item.reversedAt && item.id !== replacing), amount);
++  const description = text(body.description);
++  const base = Math.floor(amount / participantIds.length);
++  const remaining = amount % participantIds.length;
++  const shares = participantIds.map((id, index) => ({ memberId: id, amount: base + Number(index < remaining) }));
++  return { description, payerId, participantIds, amount, shares };
+ }
+ 
+ http(async (req, res) => {
+@@ -72,6 +105,37 @@ http(async (req, res) => {
+     store.save([...store.read(), group]);
+     return json(res, 201, header(group));
+   }
++
++  const expenseMatch = expenseRoute.exec(path);
++  if (expenseMatch && method === (expenseMatch[3] ? 'POST' : 'PUT')) {
++    const [, groupId, expenseId, reverse] = expenseMatch;
++    // Parse the body before reading the ledger so a concurrent save cannot be overwritten.
++    const body: Body = reverse ? {} : await jsonBody(req);
++    const groups = store.read();
++    const original = groups.find(entry => entry.id === groupId);
++    if (!original) throw new HttpError(404, 'Group not found.');
++    const current = original.expenses.find(entry => entry.id === expenseId);
++    if (!current) throw new HttpError(404, 'Expense not found.');
++    if (current.reversedAt) throw new HttpError(409, 'Expense is already reversed.');
++
++    const group = structuredClone(original);
++    const expense = group.expenses.find(entry => entry.id === expenseId)!;
++    const timestamp = new Date().toISOString();
++    if (reverse) {
++      expense.reversedAt = timestamp;
++    } else {
++      // Validation throws before anything is saved, so a rejected edit leaves the ledger unchanged.
++      const fields = expenseFields(group, body, expenseId);
++      const revision: Revision = {
++        description: expense.description, payerId: expense.payerId, participantIds: expense.participantIds,
++        amount: expense.amount, shares: expense.shares, supersededAt: timestamp
++      };
++      Object.assign(expense, fields, { revisions: [...(expense.revisions ?? []), revision] });
++    }
++    store.save(groups.map(entry => entry.id === group.id ? group : entry));
++    return json(res, 200, expense);
++  }
++
+   const match = /^\/groups\/([^/]+)(?:\/(members|expenses|settlements))?$/.exec(path);
+   if (!match || (match[2] ? method !== 'POST' : method !== 'GET')) {
+     throw new HttpError(404, 'Route not found.');
+@@ -91,30 +155,16 @@ http(async (req, res) => {
+       record = { id, name: text(body.name) };
+       group.members.push(record);
+       break;
+-    case 'expenses': {
+-      const payerId = memberId(group.members, body.payerId);
+-      if (!Array.isArray(body.participantIds) || !body.participantIds.length) {
+-        throw new HttpError(400, 'Select participants.');
+-      }
+-      const participantIds = body.participantIds.map(value => memberId(group.members, value)).sort();
+-      if (new Set(participantIds).size !== participantIds.length) {
+-        throw new HttpError(400, 'Select each participant once.');
+-      }
+-      const amount = entryAmount(body.amount, group.expenses);
+-      const base = Math.floor(amount / participantIds.length);
+-      const remaining = amount % participantIds.length;
+-      record = {
+-        id, createdAt, description: text(body.description), payerId, participantIds, amount,
+-        shares: participantIds.map((memberId, index) => ({ memberId, amount: base + Number(index < remaining) }))
+-      };
++    case 'expenses':
++      record = { id, createdAt, ...expenseFields(group, body) };
+       group.expenses.push(record);
+       break;
+-    }
+     case 'settlements': {
+       const fromId = memberId(group.members, body.fromId);
+       const toId = memberId(group.members, body.toId);
+       if (fromId === toId) throw new HttpError(400, 'Select two different members.');
+-      const amount = entryAmount(body.amount, group.settlements);
++      const amount = amountValue(body.amount);
++      capped(group.settlements, amount);
+       const current = balances(group);
+       if (amount > -current.find(item => item.memberId === fromId)!.amount ||
+           amount > current.find(item => item.memberId === toId)!.amount) {

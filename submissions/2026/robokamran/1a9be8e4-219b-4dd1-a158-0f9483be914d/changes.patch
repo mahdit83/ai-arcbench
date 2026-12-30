@@ -1,0 +1,32 @@
+diff --git a/architectures/modular-monolith/modules/expenses/index.ts b/architectures/modular-monolith/modules/expenses/index.ts
+index b9e400c..21d943d 100644
+--- a/architectures/modular-monolith/modules/expenses/index.ts
++++ b/architectures/modular-monolith/modules/expenses/index.ts
+@@ -4,6 +4,17 @@ import { ModuleError } from '../../errors.ts';
+ import type { State } from '../../state.ts';
+ import type { Groups } from '../groups/index.ts';
+ 
++type DuplicateCandidate = Pick<Expense, 'payerId' | 'participantIds' | 'amount' | 'description'>;
++
++// Participant order is irrelevant; description is compared after trimming, case-sensitively.
++function isDuplicate(existing: Expense, candidate: DuplicateCandidate) {
++  if (existing.payerId !== candidate.payerId || existing.amount !== candidate.amount) return false;
++  if (existing.description.trim() !== candidate.description) return false;
++  const existingIds = [...existing.participantIds].sort();
++  const candidateIds = [...candidate.participantIds].sort();
++  return existingIds.length === candidateIds.length && existingIds.every((id, index) => id === candidateIds[index]);
++}
++
+ export function expensesModule(store: State['expenses'], groups: Pick<Groups, 'members'>) {
+   return {
+     history: store.read,
+@@ -29,6 +40,9 @@ export function expensesModule(store: State['expenses'], groups: Pick<Groups, 'm
+       }
+       const description = typeof input.description === 'string' ? input.description.trim() : '';
+       if (!description || Array.from(description).length > 100) throw new ModuleError(400, 'Enter 1–100 characters.');
++      if (history.some(entry => isDuplicate(entry, { payerId, participantIds, amount, description }))) {
++        throw new ModuleError(409, 'This expense was already recorded.');
++      }
+ 
+       let extra = amount % participantIds.length;
+       const equalShare = (amount - extra) / participantIds.length;

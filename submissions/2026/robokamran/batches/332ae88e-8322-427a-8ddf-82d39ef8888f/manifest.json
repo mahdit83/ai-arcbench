@@ -1,0 +1,354 @@
+{
+  "schemaVersion": 1,
+  "batchId": "332ae88e-8322-427a-8ddf-82d39ef8888f",
+  "contributor": "robokamran",
+  "startedAt": "2026-12-30T17:32:59.951Z",
+  "agent": "claude-code",
+  "model": "claude-haiku-5-5",
+  "isolationMode": "local-workspace",
+  "synthetic": false,
+  "mockReference": false,
+  "architectures": [
+    "simple-monolith",
+    "layered",
+    "clean",
+    "hexagonal",
+    "vertical-slice",
+    "modular-monolith"
+  ],
+  "tasks": [
+    "T001",
+    "T007",
+    "T015"
+  ],
+  "taskVersion": "0.3.0",
+  "repeat": 3,
+  "seed": "robokamran-20261231",
+  "attempts": [
+    {
+      "order": 1,
+      "runId": "047fa028-2d47-46ab-9ce7-f16dc8473631",
+      "manifestSha256": "9d6ec15344d6183e22ffaf36061efc5ebb0ffde7bfe1c03e77b4c8f89330e41f",
+      "missingReason": null
+    },
+    {
+      "order": 2,
+      "runId": "75a4b164-3590-4894-bec1-0202520ae378",
+      "manifestSha256": "d9ac31d4be9571ef5c508d07cb7b0b82a75ef5c94a6eb1dda199864a3a7527c8",
+      "missingReason": null
+    },
+    {
+      "order": 3,
+      "runId": "8e146558-cc6a-4841-b1f0-93dfa0adbf44",
+      "manifestSha256": "2a4e663caf4d6913d67435320368531692073cf481ad65f6b31fa298bc869217",
+      "missingReason": null
+    },
+    {
+      "order": 4,
+      "runId": "89897c4f-e7a6-4b06-b25f-dd6c9e5671ac",
+      "manifestSha256": "c8b5c3e22108a32b836e8915c54dfc5bc37695e98622ce840c79f490a541d51e",
+      "missingReason": null
+    },
+    {
+      "order": 5,
+      "runId": "c073165a-dcbf-4e6d-8457-48120ba2663f",
+      "manifestSha256": "1593e7d36586d455a151f5fce73b6ac7fc9691cbcc1c709d75fa7b25b75b99fd",
+      "missingReason": null
+    },
+    {
+      "order": 6,
+      "runId": "01e699dc-6492-439b-bf83-89766ae00b17",
+      "manifestSha256": "0d6163d173e824ff246ebe2136aa5b7b8efeb54fbea167e7b739787be2e4feb7",
+      "missingReason": null
+    },
+    {
+      "order": 7,
+      "runId": "7d5538c9-17e1-4de8-9f74-dd26a8a85918",
+      "manifestSha256": "8b7007841d22526080d49c53a1f545587d298d3aca08a97989f935e0d2ec6a8a",
+      "missingReason": null
+    },
+    {
+      "order": 8,
+      "runId": "2f3b8f7e-b171-49ca-9333-5cef3698002d",
+      "manifestSha256": "89b783229b0672a90de60879cbfb19de3fa9f37d7d9dfc4a2f2434f45849c020",
+      "missingReason": null
+    },
+    {
+      "order": 9,
+      "runId": "7735f7d1-7c99-4d4e-a770-c4d92d52764a",
+      "manifestSha256": "5ad38fd719a898038c00930dc956d7cd5b8be97ec807fd396f5774afc74eabe0",
+      "missingReason": null
+    },
+    {
+      "order": 10,
+      "runId": "fbc07280-7b9f-4f58-b14c-afbadddfd6b9",
+      "manifestSha256": "828f083346280b93db649017546eaa7b0cade807856c00c69cdc5879625fb38f",
+      "missingReason": null
+    },
+    {
+      "order": 11,
+      "runId": "43b69a1d-9740-4a8f-a12f-87c417dc03cf",
+      "manifestSha256": "91e0b48f716478aba5be2f0d898a21f14d728e8efa55f4f815541d8c83182156",
+      "missingReason": null
+    },
+    {
+      "order": 12,
+      "runId": "eebc9716-320f-41ab-baae-c914eb691bce",
+      "manifestSha256": "028ca891905aed5b0e2c5734d86155ea42b7ab8355a431975fdf348920733200",
+      "missingReason": null
+    },
+    {
+      "order": 13,
+      "runId": "2a509acf-a5b8-4c6c-9f7a-689cdebe647f",
+      "manifestSha256": "f45ce3b23a5a2ea4f15fbe0fec5d6b0a2ee29bdcc12863a8bc710f763a7f1ce0",
+      "missingReason": null
+    },
+    {
+      "order": 14,
+      "runId": "ab816718-f2fc-49e7-abff-882f7a02c9fc",
+      "manifestSha256": "56ddf41dafc0cc0f54c9599dd0662749b449a43a3b0425a18bc5bc2e0cf37222",
+      "missingReason": null
+    },
+    {
+      "order": 15,
+      "runId": "6c61c016-b911-469e-a814-2d1e7a00afc8",
+      "manifestSha256": "834853d1fa8527237480cff8dd782d6b70a4ea19c4becdb121f9af49ea1af143",
+      "missingReason": null
+    },
+    {
+      "order": 16,
+      "runId": "a2d734af-344b-4fea-9dd8-9f34ebc2c729",
+      "manifestSha256": "c55c0b76d7a4cb1cb352e6b08542613eb5ae6b21535b5986c9b07e7dfff7cd0c",
+      "missingReason": null
+    },
+    {
+      "order": 17,
+      "runId": "e8136870-0009-414d-9857-23f51aaf856c",
+      "manifestSha256": "5e60608f88636edbbb42f1170926aac43a7f0c0dbcb55eae12afc9cef092079f",
+      "missingReason": null
+    },
+    {
+      "order": 18,
+      "runId": "2eaf6755-c398-4449-bd9e-af5deb9a64c9",
+      "manifestSha256": "51fd9f679746f7d89ec0276f404e4e1a03cde68369781b9ccc2fb95571cf382c",
+      "missingReason": null
+    },
+    {
+      "order": 19,
+      "runId": "b95bd68f-4132-4446-bc90-31156e951102",
+      "manifestSha256": "1c00aa85fc491af320651278d7112e91d47851f67944b5d17257ae3423e62932",
+      "missingReason": null
+    },
+    {
+      "order": 20,
+      "runId": "ddb56ea9-50d3-41b7-975e-02268714d0a1",
+      "manifestSha256": "7ac922bf0846520cde2b82aac51c4f829274b3ada22919c260805f3b9ca6d8b4",
+      "missingReason": null
+    },
+    {
+      "order": 21,
+      "runId": "7fa97811-d097-4387-b408-bc4f2470b6df",
+      "manifestSha256": "3552768bd99154a9a6475855869eb9912e3d7c745c083d4d3ea88c01a9b15ce4",
+      "missingReason": null
+    },
+    {
+      "order": 22,
+      "runId": "0e1fb8ab-1bac-42fd-9ae5-c2f92b3a1e09",
+      "manifestSha256": "5cab10f503877d31f3fa52470649c0845bc4cc0e1a1babd3db4f7113f9ba5104",
+      "missingReason": null
+    },
+    {
+      "order": 23,
+      "runId": "03d179cc-4728-4fef-a264-e50b1a044c58",
+      "manifestSha256": "6b44fc69395ec200b30d50fd6223e9a556b1474950bd4e28f667a20d0097a6eb",
+      "missingReason": null
+    },
+    {
+      "order": 24,
+      "runId": "d51e93ce-7d42-4808-be33-2420254560e2",
+      "manifestSha256": "d9e1d96dedb774230888036e85b9d022563fad6842dfef203887844c1056d754",
+      "missingReason": null
+    },
+    {
+      "order": 25,
+      "runId": "d6eb34f6-719a-4c03-bcf5-d7315a96c23b",
+      "manifestSha256": "2c405d1fe6216dfe1856eee8f874310b7db67f8de5c5573e8755d4a7c415900b",
+      "missingReason": null
+    },
+    {
+      "order": 26,
+      "runId": "d45382d1-0645-40a6-a585-07f5fe2afe45",
+      "manifestSha256": "a3a9c995728fd227d8d4565ab08ee1437c8b9c230b120c37149f01a4fa734e91",
+      "missingReason": null
+    },
+    {
+      "order": 27,
+      "runId": "4e2381b8-a5a5-4029-b3e7-89ad1767c442",
+      "manifestSha256": "ca183041de7f9f5fb962734780a9c891d9b318e7c450a1c6c43803e9c3feba89",
+      "missingReason": null
+    },
+    {
+      "order": 28,
+      "runId": "fc8bd9bc-2ec0-4f42-b395-ab49cc9d5ebd",
+      "manifestSha256": "4ad91a7974b34e4b9c718d142283960ab6242e7beb90e94ac0d9f7b243b763b3",
+      "missingReason": null
+    },
+    {
+      "order": 29,
+      "runId": "94d236cb-5892-4a83-af23-6673bafc05ff",
+      "manifestSha256": "56db6b426fc679d19f691da501f80ad95426f30cae916ac26c400538ce98ff15",
+      "missingReason": null
+    },
+    {
+      "order": 30,
+      "runId": "537e5ab2-bb72-45fb-bae0-b39fff0914a8",
+      "manifestSha256": "79fb251409bcc3402c66ee10060987c7580f59ffc0ad43b196e741e58d64f3f8",
+      "missingReason": null
+    },
+    {
+      "order": 31,
+      "runId": "1a9be8e4-219b-4dd1-a158-0f9483be914d",
+      "manifestSha256": "1995462080fb05ed1e33581e89e68440b04d3ae270afb04acbf636260716b1f7",
+      "missingReason": null
+    },
+    {
+      "order": 32,
+      "runId": "83f1c89d-2b27-479c-be38-691efbeb97bc",
+      "manifestSha256": "d7c6d4d524baae9fead13b63c436961912ba6f99fc9c605211aaef027ce868e9",
+      "missingReason": null
+    },
+    {
+      "order": 33,
+      "runId": "2c5a0690-ab5c-41aa-a32a-844b6774d22f",
+      "manifestSha256": "9a206358f1ed00d43ff7982f22073877afe90f77b5b10a23c4e1c3dbc630c29e",
+      "missingReason": null
+    },
+    {
+      "order": 34,
+      "runId": "7d02ac9d-5ff8-4557-b994-d3c068160b34",
+      "manifestSha256": "d82c1e99020891266ae71137fa0b099bd6faefb47ce19ab06e07d406236b10af",
+      "missingReason": null
+    },
+    {
+      "order": 35,
+      "runId": "9c62d389-4dd6-4760-a8b5-5cfb8660f578",
+      "manifestSha256": "4607ebdd3bd20c8b2e5e09151a137c5385f118e13d1910615e9793b08e364b6b",
+      "missingReason": null
+    },
+    {
+      "order": 36,
+      "runId": "35a3460b-1494-4700-9392-e34c405b7889",
+      "manifestSha256": "f29922b948104f9a486bb32616d5f3ad21ab6a6d36cbacd8b1a9e129bd200b08",
+      "missingReason": null
+    },
+    {
+      "order": 37,
+      "runId": "8e423f60-ab79-4515-afba-83b09435adf0",
+      "manifestSha256": "778820ae3e72b56b9c414382d8d7648c3b4046dbc2a34f65a6d45ff070ee4949",
+      "missingReason": null
+    },
+    {
+      "order": 38,
+      "runId": "4222d0a7-34aa-4e2c-a610-f36ad7ced585",
+      "manifestSha256": "4037ecd7848dbba0685d6e8b7810a617069802e591d948e6b7a7f00e451a29ec",
+      "missingReason": null
+    },
+    {
+      "order": 39,
+      "runId": "b6ef7fc8-9245-4565-936d-780f62a86cde",
+      "manifestSha256": "216a4a228661dde2470dcc855408462f132c8506bf3b3ab7d8aecba8956c7258",
+      "missingReason": null
+    },
+    {
+      "order": 40,
+      "runId": "4f173562-7185-4a18-bd5d-3b97fa34b184",
+      "manifestSha256": "e038f0534595936b6a6413bb377f4201652d63d06d44cfcd1a36acebb9719f28",
+      "missingReason": null
+    },
+    {
+      "order": 41,
+      "runId": "13cf9130-281b-4012-9574-d39875015fad",
+      "manifestSha256": "3ce21e416fcfe08cc3162701b4e491311020c51fa34550166709e51d4ded185d",
+      "missingReason": null
+    },
+    {
+      "order": 42,
+      "runId": "0077353c-fe2a-4f8b-bb69-52286ab412fd",
+      "manifestSha256": "a836702286a57e16948a23896277243b214e40c85dc3766137af57b923cd1619",
+      "missingReason": null
+    },
+    {
+      "order": 43,
+      "runId": "bda90fa9-e401-4541-aa02-0d89738aa454",
+      "manifestSha256": "0e1f3eb452a4e6b15a2f205a227939f35a43488c453f3fb82357a7e51be0f548",
+      "missingReason": null
+    },
+    {
+      "order": 44,
+      "runId": "4769fa65-886b-4a95-a6f1-6de9358a9f95",
+      "manifestSha256": "2e87e22c94613d011bd7574e0f44d6913a3c597e342be0b1b048638563022c2e",
+      "missingReason": null
+    },
+    {
+      "order": 45,
+      "runId": "4a1d583c-0965-48f7-bafa-cbcb5a20bbfe",
+      "manifestSha256": "0b914c63688251b38bcaa3353f17e9b5e0f5970d13366e856bd20869c701fd2c",
+      "missingReason": null
+    },
+    {
+      "order": 46,
+      "runId": "0b2a4d9e-dd80-4b37-84d4-adc621d5ffea",
+      "manifestSha256": "3f4d164fc7a7b5ca79b240d936090b29b74d8a9565f611ae03941e1b7d0b2494",
+      "missingReason": null
+    },
+    {
+      "order": 47,
+      "runId": "649f3092-b80e-400a-9c8a-2b74f8fc1e47",
+      "manifestSha256": "8743107ca88e17b8bbf24580f52dad6beda925893427b9deee408ca41e76de05",
+      "missingReason": null
+    },
+    {
+      "order": 48,
+      "runId": "5b9cf3f6-cdef-4404-a828-7eccaf740e15",
+      "manifestSha256": "7b5c89214404a0976780187a9e965b333ced6b5e21af0ee6dc55b2990cd1b208",
+      "missingReason": null
+    },
+    {
+      "order": 49,
+      "runId": "b58fc306-d1a1-4297-af35-c3a70c2d83f7",
+      "manifestSha256": "4925297e1c53d4a6aeffa31407baa4ec45be4748072ccc5d0722a87765807759",
+      "missingReason": null
+    },
+    {
+      "order": 50,
+      "runId": "d57f36a7-d279-4dbd-b63a-e1bea9849144",
+      "manifestSha256": "61231415307b318de69a0c4b803caefc6e5f416074e346d045624c7b887bc810",
+      "missingReason": null
+    },
+    {
+      "order": 51,
+      "runId": "d080bae9-b2b1-471c-aa31-39d484e928a6",
+      "manifestSha256": "e94e1c93ef197b19171db7860bd0927c25f550c8fba10049474fc4110af582de",
+      "missingReason": null
+    },
+    {
+      "order": 52,
+      "runId": "db474bba-3f27-4780-9900-1b2684fabd45",
+      "manifestSha256": "d0c1c6db454bda0107bc511206c527ad89f29bb263aa412cd0a1651a9fca6b0a",
+      "missingReason": null
+    },
+    {
+      "order": 53,
+      "runId": "5d2246af-82d5-45d2-9184-0637563d3649",
+      "manifestSha256": "c9cb0cd8ca4679e4cb8c453610b1117ba78836dcebceed681815909da3174f85",
+      "missingReason": null
+    },
+    {
+      "order": 54,
+      "runId": "2aa10320-1fb3-4d94-97b8-0659716a82f4",
+      "manifestSha256": "f5bb7e8128000d043ca5d6ac92fd25d8440510f57ec216575ad2b44a52512cc8",
+      "missingReason": null
+    }
+  ],
+  "publication": "passed-only"
+}
