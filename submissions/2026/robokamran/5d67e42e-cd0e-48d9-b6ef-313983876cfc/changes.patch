@@ -1,0 +1,80 @@
+diff --git a/architectures/layered/service.ts b/architectures/layered/service.ts
+index 04e880d..883b862 100644
+--- a/architectures/layered/service.ts
++++ b/architectures/layered/service.ts
+@@ -38,6 +38,52 @@ function positiveAmount(value: unknown, ledger: readonly { amount: number }[]) {
+   return value;
+ }
+ 
++type Percentage = NonNullable<Expense['percentages']>[number];
++
++// Returns one weight per participant, in the order of participantIds.
++function requirePercentages(input: unknown, participantIds: readonly string[]): Percentage[] {
++  const invalid = () => new ServiceError('input', 'Enter one positive percentage per participant, totaling 100%.');
++  if (!Array.isArray(input) || input.length !== participantIds.length) throw invalid();
++  const weights = new Map<string, number>();
++  let total = 0;
++  for (const entry of input as unknown[]) {
++    if (!entry || typeof entry !== 'object') throw invalid();
++    const { memberId, basisPoints } = entry as Record<string, unknown>;
++    if (typeof memberId !== 'string' || !participantIds.includes(memberId) || weights.has(memberId)) throw invalid();
++    if (typeof basisPoints !== 'number' || !Number.isInteger(basisPoints) || basisPoints <= 0) throw invalid();
++    weights.set(memberId, basisPoints);
++    total += basisPoints;
++  }
++  if (total !== 10_000) throw invalid();
++  return participantIds.map(memberId => ({ memberId, basisPoints: weights.get(memberId)! }));
++}
++
++function equalShares(amount: number, participantIds: readonly string[]): Expense['shares'] {
++  let remainder = amount % participantIds.length;
++  const quotient = (amount - remainder) / participantIds.length;
++  return participantIds.map(memberId => {
++    const extra = remainder > 0 ? 1 : 0;
++    remainder -= extra;
++    return { memberId, amount: quotient + extra };
++  });
++}
++
++// Largest remainder method. BigInt because amount * basisPoints can exceed the safe integer range.
++function percentageShares(amount: number, percentages: readonly Percentage[]): Expense['shares'] {
++  let leftover = amount;
++  const allocations = percentages.map(({ memberId, basisPoints }) => {
++    const exact = BigInt(amount) * BigInt(basisPoints);
++    const share = Number(exact / 10_000n);
++    leftover -= share;
++    return { memberId, share, fraction: Number(exact % 10_000n) };
++  });
++  // The sort is stable, so equal fractions keep the ascending member ID order.
++  const favored = new Set(
++    [...allocations].sort((a, b) => b.fraction - a.fraction).slice(0, leftover).map(entry => entry.memberId)
++  );
++  return allocations.map(({ memberId, share }) => ({ memberId, amount: share + (favored.has(memberId) ? 1 : 0) }));
++}
++
+ function ledgerBalances(group: StoredGroup) {
+   const ledger = new Map<string, number>();
+   for (const { id } of group.members) ledger.set(id, 0);
+@@ -97,17 +143,15 @@ export function createService(repository: Repository) {
+         participants.add(member);
+       }
+       const participantIds = [...participants].sort();
++      const percentages = input.percentages === undefined
++        ? undefined
++        : requirePercentages(input.percentages, participantIds);
+       const amount = positiveAmount(input.amount, group.expenses);
+-      let remainder = amount % participantIds.length;
+-      const quotient = (amount - remainder) / participantIds.length;
+       const expense: Expense = {
+         id: randomUUID(), createdAt: new Date().toISOString(), description: requiredText(input.description),
+         amount, payerId, participantIds,
+-        shares: participantIds.map(memberId => {
+-          const extra = remainder > 0 ? 1 : 0;
+-          remainder -= extra;
+-          return { memberId, amount: quotient + extra };
+-        })
++        shares: percentages ? percentageShares(amount, percentages) : equalShares(amount, participantIds),
++        ...(percentages && { percentages })
+       };
+       repository.replace({ ...group, expenses: [...group.expenses, expense] });
+       return expense;

@@ -1,0 +1,68 @@
+diff --git a/architectures/simple-monolith/server.ts b/architectures/simple-monolith/server.ts
+index cd1da4d..630ce36 100644
+--- a/architectures/simple-monolith/server.ts
++++ b/architectures/simple-monolith/server.ts
+@@ -50,6 +50,48 @@ function entryAmount(value: unknown, entries: { amount: number }[]) {
+   return value;
+ }
+ 
++// Returns one weight per participant, in the (ascending member ID) order of participantIds.
++function weights(value: unknown, participantIds: string[]) {
++  if (!Array.isArray(value) || value.length !== participantIds.length) {
++    throw new HttpError(400, 'Enter one percentage for each participant.');
++  }
++  const points = new Map<string, number>();
++  for (const entry of value) {
++    const { memberId, basisPoints } = (entry ?? {}) as Record<string, unknown>;
++    if (typeof memberId !== 'string' || !participantIds.includes(memberId) || points.has(memberId)) {
++      throw new HttpError(400, 'Enter one percentage for each participant.');
++    }
++    if (typeof basisPoints !== 'number' || !Number.isInteger(basisPoints) || basisPoints < 1) {
++      throw new HttpError(400, 'Enter positive integer basis points.');
++    }
++    points.set(memberId, basisPoints);
++  }
++  if ([...points.values()].reduce((total, value) => total + value, 0) !== 10_000) {
++    throw new HttpError(400, 'Percentages must add up to 100%.');
++  }
++  return participantIds.map(memberId => ({ memberId, basisPoints: points.get(memberId)! }));
++}
++
++function equalShares(amount: number, participantIds: string[]) {
++  const base = Math.floor(amount / participantIds.length);
++  const remaining = amount % participantIds.length;
++  return participantIds.map((memberId, index) => ({ memberId, amount: base + Number(index < remaining) }));
++}
++
++function percentageShares(amount: number, percentages: ReturnType<typeof weights>) {
++  const shares = percentages.map(({ memberId, basisPoints }) => {
++    // amount * basisPoints can exceed Number.MAX_SAFE_INTEGER.
++    const product = BigInt(amount) * BigInt(basisPoints);
++    return { memberId, amount: Number(product / 10_000n), remainder: Number(product % 10_000n) };
++  });
++  const leftover = amount - shares.reduce((total, share) => total + share.amount, 0);
++  // The sort is stable, so equal remainders stay in ascending member ID order.
++  for (const share of [...shares].sort((a, b) => b.remainder - a.remainder).slice(0, leftover)) {
++    share.amount += 1;
++  }
++  return shares.map(({ memberId, amount }) => ({ memberId, amount }));
++}
++
+ http(async (req, res) => {
+   const path = new URL(req.url ?? '/', 'http://localhost').pathname;
+   const method = req.method;
+@@ -101,11 +143,11 @@ http(async (req, res) => {
+         throw new HttpError(400, 'Select each participant once.');
+       }
+       const amount = entryAmount(body.amount, group.expenses);
+-      const base = Math.floor(amount / participantIds.length);
+-      const remaining = amount % participantIds.length;
++      const percentages = body.percentages === undefined ? undefined : weights(body.percentages, participantIds);
+       record = {
+         id, createdAt, description: text(body.description), payerId, participantIds, amount,
+-        shares: participantIds.map((memberId, index) => ({ memberId, amount: base + Number(index < remaining) }))
++        shares: percentages ? percentageShares(amount, percentages) : equalShares(amount, participantIds),
++        ...(percentages && { percentages })
+       };
+       group.expenses.push(record);
+       break;

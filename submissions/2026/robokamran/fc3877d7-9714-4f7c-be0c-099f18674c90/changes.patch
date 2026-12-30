@@ -1,0 +1,27 @@
+diff --git a/architectures/vertical-slice/features/add-expense.ts b/architectures/vertical-slice/features/add-expense.ts
+index 5701e16..0610756 100644
+--- a/architectures/vertical-slice/features/add-expense.ts
++++ b/architectures/vertical-slice/features/add-expense.ts
+@@ -26,10 +26,21 @@ export function addExpense(data: Data): Route {
+       if (group.expenses.reduce((total, expense) => total + expense.amount, amount) > moneyLimit) {
+         throw new HttpError(409, 'Group amount limit reached.');
+       }
++      const description = requiredLabel(body.description);
++      // No await between this check and data.update, so concurrent requests cannot both pass it.
++      // participantIds are unique on both sides, so equal length plus inclusion means equal sets.
++      const duplicate = group.expenses.some(expense =>
++        expense.payerId === payerId &&
++        expense.amount === amount &&
++        expense.description.trim() === description &&
++        expense.participantIds.length === participantIds.length &&
++        participantIds.every(id => expense.participantIds.includes(id))
++      );
++      if (duplicate) throw new HttpError(409, 'This expense has already been recorded.');
+       const whole = Math.trunc(amount / participantIds.length);
+       const remainder = amount - whole * participantIds.length;
+       const expense: Expense = {
+-        id: randomUUID(), createdAt: new Date().toISOString(), description: requiredLabel(body.description),
++        id: randomUUID(), createdAt: new Date().toISOString(), description,
+         payerId, participantIds, amount,
+         shares: participantIds.map((memberId, index) => ({ memberId, amount: index < remainder ? whole + 1 : whole }))
+       };

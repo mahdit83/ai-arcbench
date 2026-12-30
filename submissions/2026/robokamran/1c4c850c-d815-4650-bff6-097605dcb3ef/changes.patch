@@ -1,0 +1,73 @@
+diff --git a/architectures/clean/entities/group.ts b/architectures/clean/entities/group.ts
+index 8beb2f2..cd96138 100644
+--- a/architectures/clean/entities/group.ts
++++ b/architectures/clean/entities/group.ts
+@@ -59,6 +59,49 @@ export function balancesFor(ledger: Ledger) {
+   return amounts;
+ }
+ 
++const wholeBasisPoints = 10_000;
++
++function percentagesFor(input: unknown, participantIds: readonly string[]) {
++  const invalid = () => new RuleError('invalid', 'Give each participant one positive whole basis-point weight, totalling 10,000.');
++  if (!Array.isArray(input) || input.length !== participantIds.length) throw invalid();
++  const weights = new Map<unknown, number>();
++  for (const entry of input) {
++    const { memberId, basisPoints } = Object(entry) as Record<string, unknown>;
++    if (typeof basisPoints !== 'number' || !Number.isInteger(basisPoints) || basisPoints < 1) throw invalid();
++    weights.set(memberId, basisPoints);
++  }
++  // With matching lengths, finding every participant rules out duplicates and extra members.
++  const percentages = participantIds.map(memberId => {
++    const basisPoints = weights.get(memberId);
++    if (basisPoints === undefined) throw invalid();
++    return { memberId, basisPoints };
++  });
++  if (percentages.reduce((sum, entry) => sum + entry.basisPoints, 0) !== wholeBasisPoints) throw invalid();
++  return percentages;
++}
++
++function equalShares(amount: number, participantIds: readonly string[]) {
++  const size = participantIds.length;
++  return participantIds.map((memberId, index) => ({
++    memberId, amount: Math.floor((amount + size - 1 - index) / size)
++  }));
++}
++
++// Expects percentages in ascending member ID order, which the stable sort keeps for ties.
++function proportionalShares(amount: number, percentages: NonNullable<Expense['percentages']>) {
++  // BigInt because amount × basis points can exceed Number.MAX_SAFE_INTEGER.
++  const whole = BigInt(wholeBasisPoints);
++  const portions = percentages.map(({ memberId, basisPoints }) => {
++    const exact = BigInt(amount) * BigInt(basisPoints);
++    return { memberId, amount: Number(exact / whole), remainder: Number(exact % whole) };
++  });
++  const leftover = portions.reduce((rest, portion) => rest - portion.amount, amount);
++  const favoured = new Set([...portions].sort((a, b) => b.remainder - a.remainder).slice(0, leftover));
++  return portions.map(portion => ({
++    memberId: portion.memberId, amount: portion.amount + (favoured.has(portion) ? 1 : 0)
++  }));
++}
++
+ export function defineExpense(ledger: Ledger, input: Record<string, unknown>, identity: Pick<Expense, 'id' | 'createdAt'>): Expense {
+   const payerId = groupMember(ledger, input.payerId);
+   if (!Array.isArray(input.participantIds) || !input.participantIds.length) {
+@@ -69,13 +112,11 @@ export function defineExpense(ledger: Ledger, input: Record<string, unknown>, id
+     throw new RuleError('invalid', 'Select each participant once.');
+   }
+   const amount = amountWithRoom(input.amount, ledger.expenses);
+-  const size = participantIds.length;
+-  return {
+-    ...identity, description: label(input.description), payerId, participantIds, amount,
+-    shares: participantIds.map((memberId, index) => ({
+-      memberId, amount: Math.floor((amount + size - 1 - index) / size)
+-    }))
+-  };
++  const description = label(input.description);
++  const expense = { ...identity, description, payerId, participantIds, amount };
++  if (input.percentages === undefined) return { ...expense, shares: equalShares(amount, participantIds) };
++  const percentages = percentagesFor(input.percentages, participantIds);
++  return { ...expense, shares: proportionalShares(amount, percentages), percentages };
+ }
+ 
+ export function defineSettlement(ledger: Ledger, input: Record<string, unknown>, identity: Pick<Settlement, 'id' | 'createdAt'>): Settlement {

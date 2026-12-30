@@ -1,0 +1,269 @@
+diff --git a/architectures/vertical-slice/data.ts b/architectures/vertical-slice/data.ts
+index 81d9755..ecc6f51 100644
+--- a/architectures/vertical-slice/data.ts
++++ b/architectures/vertical-slice/data.ts
+@@ -1,27 +1,46 @@
++import type { Expense } from '../../specification/contract.ts';
+ import { demo } from '../../specification/demo.ts';
+ import { HttpError } from '../../tooling/http.ts';
+ import { openSnapshot } from '../../tooling/storage.ts';
+ 
+-export type GroupRecord = ReturnType<typeof demo>[number];
++export type LedgerExpense = Expense & { reversedAt?: string };
++export type GroupRecord = Omit<ReturnType<typeof demo>[number], 'expenses'> & { expenses: LedgerExpense[] };
+ 
+ export function openData(path: string) {
+-  const snapshot = openSnapshot(path, demo);
++  const snapshot = openSnapshot<GroupRecord[]>(path, demo);
++  function requireGroup(id: string) {
++    const group = snapshot.read().find(group => group.id === id);
++    if (!group) throw new HttpError(404, 'Group not found.');
++    return group;
++  }
++  function update(id: string, changes: Partial<Pick<GroupRecord, 'members' | 'expenses' | 'settlements'>>) {
++    snapshot.save(snapshot.read().map(group => group.id === id ? { ...group, ...changes } : group));
++  }
+   return {
+     read: snapshot.read,
+     save: snapshot.save,
+-    requireGroup(id: string) {
+-      const group = snapshot.read().find(group => group.id === id);
+-      if (!group) throw new HttpError(404, 'Group not found.');
+-      return group;
++    requireGroup,
++    update,
++    requireActiveExpense(groupId: string, expenseId: string) {
++      const group = requireGroup(groupId);
++      const expense = group.expenses.find(expense => expense.id === expenseId);
++      if (!expense) throw new HttpError(404, 'Expense not found.');
++      if (expense.reversedAt) throw new HttpError(409, 'Expense is already reversed.');
++      return { group, expense };
+     },
+-    update(id: string, changes: Partial<Pick<GroupRecord, 'members' | 'expenses' | 'settlements'>>) {
+-      snapshot.save(snapshot.read().map(group => group.id === id ? { ...group, ...changes } : group));
++    replaceExpense(groupId: string, next: LedgerExpense) {
++      const { expenses } = requireGroup(groupId);
++      update(groupId, { expenses: expenses.map(expense => expense.id === next.id ? next : expense) });
+     }
+   };
+ }
+ 
+ export type Data = ReturnType<typeof openData>;
+ 
++export function activeExpenses({ expenses }: GroupRecord) {
++  return expenses.filter(expense => !expense.reversedAt);
++}
++
+ export function summary({ id, name, currency, createdAt }: GroupRecord) {
+   return { id, name, currency, createdAt };
+ }
+diff --git a/architectures/vertical-slice/expense-routing.ts b/architectures/vertical-slice/expense-routing.ts
+new file mode 100644
+index 0000000..932bd50
+--- /dev/null
++++ b/architectures/vertical-slice/expense-routing.ts
+@@ -0,0 +1,28 @@
++import type { Server } from 'node:http';
++import { http, json, jsonBody } from '../../tooling/http.ts';
++
++export type ExpenseRoute = {
++  method: 'PUT' | 'POST';
++  path: string;
++  parseBody?: boolean;
++  handle: (input: { groupId: string; expenseId: string; body: Record<string, unknown> }) => unknown;
++};
++
++// The shared router has no PUT or :expenseId support, so match those here and pass everything else on.
++export function serveExpenseRoutes(routes: ExpenseRoute[], fallback: Server) {
++  return http(async (request, response) => {
++    const segments = new URL(request.url ?? '/', 'http://localhost').pathname.split('/');
++    for (const route of routes) {
++      if (route.method !== request.method) continue;
++      const pattern = route.path.split('/');
++      if (segments.length !== pattern.length) continue;
++      if (!pattern.every((part, index) => part.startsWith(':') ? !!segments[index] : part === segments[index])) continue;
++
++      const groupId = segments[pattern.indexOf(':groupId')];
++      const expenseId = segments[pattern.indexOf(':expenseId')];
++      const body = route.parseBody ? await jsonBody(request) : {};
++      return json(response, 200, route.handle({ groupId, expenseId, body }));
++    }
++    fallback.emit('request', request, response);
++  });
++}
+diff --git a/architectures/vertical-slice/features/add-expense.ts b/architectures/vertical-slice/features/add-expense.ts
+index 5701e16..bbc9d3e 100644
+--- a/architectures/vertical-slice/features/add-expense.ts
++++ b/architectures/vertical-slice/features/add-expense.ts
+@@ -1,37 +1,17 @@
+ import { randomUUID } from 'node:crypto';
+-import { moneyLimit, type Expense } from '../../../specification/contract.ts';
+-import { HttpError } from '../../../tooling/http.ts';
++import type { Expense } from '../../../specification/contract.ts';
+ import type { Route } from '../../../tooling/routing.ts';
+-import { requiredLabel, type Data } from '../data.ts';
++import { activeExpenses, type Data } from '../data.ts';
++import { expenseFields } from './expense-fields.ts';
+ 
+ export function addExpense(data: Data): Route {
+   return {
+     method: 'POST', path: '/groups/:groupId/expenses', status: 201, parseBody: true,
+     handle({ groupId, body }) {
+       const group = data.requireGroup(groupId);
+-      const memberIds = new Set(group.members.map(({ id }) => id));
+-      const { payerId, amount, participantIds: requested } = body;
+-      if (typeof payerId !== 'string' || !memberIds.has(payerId)) {
+-        throw new HttpError(400, 'Select a member of this group.');
+-      }
+-      if (!Array.isArray(requested) || !requested.length) throw new HttpError(400, 'Select participants.');
+-      const participantIds = requested.map((id: unknown) => {
+-        if (typeof id !== 'string' || !memberIds.has(id)) throw new HttpError(400, 'Select a member of this group.');
+-        return id;
+-      }).sort();
+-      if (new Set(participantIds).size < participantIds.length) throw new HttpError(400, 'Select each participant once.');
+-      if (typeof amount !== 'number' || !Number.isSafeInteger(amount) || amount < 1 || amount > moneyLimit) {
+-        throw new HttpError(400, 'Enter a positive integer amount within the limit.');
+-      }
+-      if (group.expenses.reduce((total, expense) => total + expense.amount, amount) > moneyLimit) {
+-        throw new HttpError(409, 'Group amount limit reached.');
+-      }
+-      const whole = Math.trunc(amount / participantIds.length);
+-      const remainder = amount - whole * participantIds.length;
+       const expense: Expense = {
+-        id: randomUUID(), createdAt: new Date().toISOString(), description: requiredLabel(body.description),
+-        payerId, participantIds, amount,
+-        shares: participantIds.map((memberId, index) => ({ memberId, amount: index < remainder ? whole + 1 : whole }))
++        id: randomUUID(), createdAt: new Date().toISOString(),
++        ...expenseFields(group, body, activeExpenses(group))
+       };
+       data.update(groupId, { expenses: group.expenses.concat(expense) });
+       return expense;
+diff --git a/architectures/vertical-slice/features/edit-expense.ts b/architectures/vertical-slice/features/edit-expense.ts
+new file mode 100644
+index 0000000..db1ebf2
+--- /dev/null
++++ b/architectures/vertical-slice/features/edit-expense.ts
+@@ -0,0 +1,19 @@
++import { activeExpenses, type Data, type LedgerExpense } from '../data.ts';
++import type { ExpenseRoute } from '../expense-routing.ts';
++import { expenseFields } from './expense-fields.ts';
++
++export function editExpense(data: Data): ExpenseRoute {
++  return {
++    method: 'PUT', path: '/groups/:groupId/expenses/:expenseId', parseBody: true,
++    handle({ groupId, expenseId, body }) {
++      const { group, expense } = data.requireActiveExpense(groupId, expenseId);
++      const others = activeExpenses(group).filter(other => other.id !== expense.id);
++      const next: LedgerExpense = {
++        id: expense.id, createdAt: expense.createdAt,
++        ...expenseFields(group, body, others)
++      };
++      data.replaceExpense(groupId, next);
++      return next;
++    }
++  };
++}
+diff --git a/architectures/vertical-slice/features/expense-fields.ts b/architectures/vertical-slice/features/expense-fields.ts
+new file mode 100644
+index 0000000..b16dce9
+--- /dev/null
++++ b/architectures/vertical-slice/features/expense-fields.ts
+@@ -0,0 +1,35 @@
++import { moneyLimit, type Expense } from '../../../specification/contract.ts';
++import { HttpError } from '../../../tooling/http.ts';
++import { requiredLabel, type GroupRecord, type LedgerExpense } from '../data.ts';
++
++type ExpenseFields = Omit<Expense, 'id' | 'createdAt'>;
++
++// Validates a create or replace payload. `others` are the active expenses that share the cap with it.
++export function expenseFields(
++  group: GroupRecord, body: Record<string, unknown>, others: LedgerExpense[]
++): ExpenseFields {
++  const memberIds = new Set(group.members.map(({ id }) => id));
++  const { payerId, amount, participantIds: requested } = body;
++  if (typeof payerId !== 'string' || !memberIds.has(payerId)) {
++    throw new HttpError(400, 'Select a member of this group.');
++  }
++  if (!Array.isArray(requested) || !requested.length) throw new HttpError(400, 'Select participants.');
++  const participantIds = requested.map((id: unknown) => {
++    if (typeof id !== 'string' || !memberIds.has(id)) throw new HttpError(400, 'Select a member of this group.');
++    return id;
++  }).sort();
++  if (new Set(participantIds).size < participantIds.length) throw new HttpError(400, 'Select each participant once.');
++  if (typeof amount !== 'number' || !Number.isSafeInteger(amount) || amount < 1 || amount > moneyLimit) {
++    throw new HttpError(400, 'Enter a positive integer amount within the limit.');
++  }
++  if (others.reduce((total, expense) => total + expense.amount, amount) > moneyLimit) {
++    throw new HttpError(409, 'Group amount limit reached.');
++  }
++  const whole = Math.trunc(amount / participantIds.length);
++  const remainder = amount - whole * participantIds.length;
++  return {
++    description: requiredLabel(body.description),
++    payerId, participantIds, amount,
++    shares: participantIds.map((memberId, index) => ({ memberId, amount: index < remainder ? whole + 1 : whole }))
++  };
++}
+diff --git a/architectures/vertical-slice/features/read-ledger.ts b/architectures/vertical-slice/features/read-ledger.ts
+index ef145bc..15a4746 100644
+--- a/architectures/vertical-slice/features/read-ledger.ts
++++ b/architectures/vertical-slice/features/read-ledger.ts
+@@ -1,9 +1,9 @@
+ import type { Route } from '../../../tooling/routing.ts';
+-import { summary, type Data, type GroupRecord } from '../data.ts';
++import { activeExpenses, summary, type Data, type GroupRecord } from '../data.ts';
+ 
+ export function ledgerBalances(group: GroupRecord) {
+   const amounts: Record<string, number> = Object.fromEntries(group.members.map(member => [member.id, 0]));
+-  for (const expense of group.expenses) {
++  for (const expense of activeExpenses(group)) {
+     amounts[expense.payerId] += expense.amount;
+     for (const split of expense.shares) amounts[split.memberId] -= split.amount;
+   }
+diff --git a/architectures/vertical-slice/features/reverse-expense.ts b/architectures/vertical-slice/features/reverse-expense.ts
+new file mode 100644
+index 0000000..8b5d00b
+--- /dev/null
++++ b/architectures/vertical-slice/features/reverse-expense.ts
+@@ -0,0 +1,14 @@
++import type { Data } from '../data.ts';
++import type { ExpenseRoute } from '../expense-routing.ts';
++
++export function reverseExpense(data: Data): ExpenseRoute {
++  return {
++    method: 'POST', path: '/groups/:groupId/expenses/:expenseId/reverse',
++    handle({ groupId, expenseId }) {
++      const { expense } = data.requireActiveExpense(groupId, expenseId);
++      const reversed = { ...expense, reversedAt: new Date().toISOString() };
++      data.replaceExpense(groupId, reversed);
++      return reversed;
++    }
++  };
++}
+diff --git a/architectures/vertical-slice/server.ts b/architectures/vertical-slice/server.ts
+index 1cda847..99faf9c 100644
+--- a/architectures/vertical-slice/server.ts
++++ b/architectures/vertical-slice/server.ts
+@@ -1,16 +1,20 @@
+ import { serveRoutes } from '../../tooling/routing.ts';
+ import { backendOptions } from '../../tooling/storage.ts';
+ import { openData } from './data.ts';
++import { serveExpenseRoutes } from './expense-routing.ts';
+ import { addExpense } from './features/add-expense.ts';
+ import { addMember } from './features/add-member.ts';
+ import { createGroup } from './features/create-group.ts';
++import { editExpense } from './features/edit-expense.ts';
+ import { readLedger } from './features/read-ledger.ts';
+ import { recordSettlement } from './features/record-settlement.ts';
+ import { resetDemo } from './features/reset-demo.ts';
++import { reverseExpense } from './features/reverse-expense.ts';
+ 
+ const architecture = 'vertical-slice';
+ const options = backendOptions(architecture, 4315);
+ const data = openData(options.data);
+-serveRoutes(architecture, [
++const routes = serveRoutes(architecture, [
+   ...readLedger(data), createGroup(data), addMember(data), addExpense(data), recordSettlement(data), resetDemo(data)
+-]).listen(options.port, '127.0.0.1');
++]);
++serveExpenseRoutes([editExpense(data), reverseExpense(data)], routes).listen(options.port, '127.0.0.1');
