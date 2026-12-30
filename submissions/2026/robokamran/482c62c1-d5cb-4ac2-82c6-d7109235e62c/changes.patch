@@ -1,0 +1,79 @@
+diff --git a/architectures/clean/entities/group.ts b/architectures/clean/entities/group.ts
+index 8beb2f2..03ebb0b 100644
+--- a/architectures/clean/entities/group.ts
++++ b/architectures/clean/entities/group.ts
+@@ -59,6 +59,52 @@ export function balancesFor(ledger: Ledger) {
+   return amounts;
+ }
+ 
++type Percentages = NonNullable<Expense['percentages']>;
++
++const fullBasisPoints = 10_000;
++
++/** Returns one validated weight per participant, in participant order. */
++function percentagesFor(participantIds: string[], input: unknown): Percentages {
++  // With equal lengths, finding every distinct participant also rules out extras and duplicates.
++  if (!Array.isArray(input) || input.length !== participantIds.length) {
++    throw new RuleError('invalid', 'Enter one percentage per participant.');
++  }
++  const percentages = participantIds.map(memberId => {
++    const basisPoints: unknown = input.find(entry => entry?.memberId === memberId)?.basisPoints;
++    if (typeof basisPoints !== 'number' || !Number.isSafeInteger(basisPoints) || basisPoints < 1) {
++      throw new RuleError('invalid', 'Enter a positive whole number of basis points for each participant.');
++    }
++    return { memberId, basisPoints };
++  });
++  if (percentages.reduce((sum, { basisPoints }) => sum + basisPoints, 0) !== fullBasisPoints) {
++    throw new RuleError('invalid', 'Percentages must add up to 10,000 basis points.');
++  }
++  return percentages;
++}
++
++function equalShares(amount: number, participantIds: string[]): Expense['shares'] {
++  const size = participantIds.length;
++  return participantIds.map((memberId, index) => ({
++    memberId, amount: Math.floor((amount + size - 1 - index) / size)
++  }));
++}
++
++/** Largest-remainder allocation. Expects percentages sorted by member ID, which settles ties. */
++function percentageShares(amount: number, percentages: Percentages): Expense['shares'] {
++  // amount * basisPoints can exceed the safe integer range, so split the amount before multiplying.
++  const rest = amount % fullBasisPoints;
++  const whole = (amount - rest) / fullBasisPoints;
++  const portions = percentages.map(({ memberId, basisPoints }) => {
++    const remainder = (rest * basisPoints) % fullBasisPoints;
++    return { memberId, remainder, amount: whole * basisPoints + (rest * basisPoints - remainder) / fullBasisPoints };
++  });
++  const leftover = portions.reduce((left, portion) => left - portion.amount, amount);
++  const favored = new Set([...portions].sort((a, b) => b.remainder - a.remainder).slice(0, leftover));
++  return portions.map(portion => ({
++    memberId: portion.memberId, amount: portion.amount + (favored.has(portion) ? 1 : 0)
++  }));
++}
++
+ export function defineExpense(ledger: Ledger, input: Record<string, unknown>, identity: Pick<Expense, 'id' | 'createdAt'>): Expense {
+   const payerId = groupMember(ledger, input.payerId);
+   if (!Array.isArray(input.participantIds) || !input.participantIds.length) {
+@@ -68,14 +114,14 @@ export function defineExpense(ledger: Ledger, input: Record<string, unknown>, id
+   if (participantIds.some((id, index) => participantIds[index - 1] === id)) {
+     throw new RuleError('invalid', 'Select each participant once.');
+   }
++  const percentages = input.percentages === undefined
++    ? undefined
++    : percentagesFor(participantIds, input.percentages);
+   const amount = amountWithRoom(input.amount, ledger.expenses);
+-  const size = participantIds.length;
+-  return {
+-    ...identity, description: label(input.description), payerId, participantIds, amount,
+-    shares: participantIds.map((memberId, index) => ({
+-      memberId, amount: Math.floor((amount + size - 1 - index) / size)
+-    }))
+-  };
++  const expense = { ...identity, description: label(input.description), payerId, participantIds, amount };
++  return percentages
++    ? { ...expense, shares: percentageShares(amount, percentages), percentages }
++    : { ...expense, shares: equalShares(amount, participantIds) };
+ }
+ 
+ export function defineSettlement(ledger: Ledger, input: Record<string, unknown>, identity: Pick<Settlement, 'id' | 'createdAt'>): Settlement {

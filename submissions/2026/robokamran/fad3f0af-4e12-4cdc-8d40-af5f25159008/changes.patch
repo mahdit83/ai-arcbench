@@ -1,0 +1,25 @@
+diff --git a/architectures/layered/service.ts b/architectures/layered/service.ts
+index 04e880d..b285ea1 100644
+--- a/architectures/layered/service.ts
++++ b/architectures/layered/service.ts
+@@ -98,10 +98,19 @@ export function createService(repository: Repository) {
+       }
+       const participantIds = [...participants].sort();
+       const amount = positiveAmount(input.amount, group.expenses);
++      const description = requiredText(input.description);
++      // No await may separate load, this check and replace: that keeps concurrent duplicates from both being saved.
++      const duplicate = group.expenses.some(existing =>
++        existing.payerId === payerId &&
++        existing.amount === amount &&
++        existing.description.trim() === description &&
++        existing.participantIds.length === participants.size &&
++        existing.participantIds.every(memberId => participants.has(memberId)));
++      if (duplicate) throw new ServiceError('conflict', 'This expense has already been recorded.');
+       let remainder = amount % participantIds.length;
+       const quotient = (amount - remainder) / participantIds.length;
+       const expense: Expense = {
+-        id: randomUUID(), createdAt: new Date().toISOString(), description: requiredText(input.description),
++        id: randomUUID(), createdAt: new Date().toISOString(), description,
+         amount, payerId, participantIds,
+         shares: participantIds.map(memberId => {
+           const extra = remainder > 0 ? 1 : 0;

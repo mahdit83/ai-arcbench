@@ -1,0 +1,87 @@
+diff --git a/architectures/clean/entities/group.ts b/architectures/clean/entities/group.ts
+index 8beb2f2..ce8969c 100644
+--- a/architectures/clean/entities/group.ts
++++ b/architectures/clean/entities/group.ts
+@@ -1,6 +1,7 @@
+ import { moneyLimit, type Expense, type Group, type GroupDetail, type Settlement } from '../../../specification/contract.ts';
+ 
+ export type Ledger = Omit<GroupDetail, 'balances'>;
++type Percentages = NonNullable<Expense['percentages']>;
+ 
+ export class RuleError extends Error {
+   readonly kind: 'invalid' | 'missing' | 'conflict';
+@@ -59,6 +60,57 @@ export function balancesFor(ledger: Ledger) {
+   return amounts;
+ }
+ 
++const fullWeight = 10_000;
++
++/** Validates one weight per participant and returns them in participant order. */
++function percentagesFor(participantIds: readonly string[], input: unknown): Percentages {
++  if (!Array.isArray(input) || input.length !== participantIds.length) {
++    throw new RuleError('invalid', 'Enter one percentage per participant.');
++  }
++  const weights = new Map<unknown, number>();
++  for (const entry of input) {
++    const { memberId, basisPoints } = (entry ?? {}) as Record<string, unknown>;
++    if (typeof basisPoints !== 'number' || !Number.isInteger(basisPoints) || basisPoints < 1 || basisPoints > fullWeight) {
++      throw new RuleError('invalid', 'Enter percentages as positive integer basis points.');
++    }
++    weights.set(memberId, basisPoints);
++  }
++  // Lengths match, so a duplicate or unknown member always leaves a participant without a weight.
++  const percentages = participantIds.map(memberId => {
++    const basisPoints = weights.get(memberId);
++    if (basisPoints === undefined) throw new RuleError('invalid', 'Enter one percentage per participant.');
++    return { memberId, basisPoints };
++  });
++  if (percentages.reduce((sum, { basisPoints }) => sum + basisPoints, 0) !== fullWeight) {
++    throw new RuleError('invalid', 'Percentages must add up to 10,000 basis points.');
++  }
++  return percentages;
++}
++
++function equalShares(amount: number, participantIds: readonly string[]): Expense['shares'] {
++  const size = participantIds.length;
++  return participantIds.map((memberId, index) => ({
++    memberId, amount: Math.floor((amount + size - 1 - index) / size)
++  }));
++}
++
++/** Largest-remainder allocation; percentages must be sorted by member ID. */
++function percentageShares(amount: number, percentages: Percentages): Expense['shares'] {
++  // amount * basisPoints can exceed Number.MAX_SAFE_INTEGER, so multiply as BigInt.
++  const portions = percentages.map(({ memberId, basisPoints }) => {
++    const product = BigInt(amount) * BigInt(basisPoints);
++    return {
++      share: { memberId, amount: Number(product / BigInt(fullWeight)) },
++      remainder: Number(product % BigInt(fullWeight))
++    };
++  });
++  const leftover = portions.reduce((rest, { share }) => rest - share.amount, amount);
++  // The sort is stable, so equal remainders stay in member ID order.
++  const ranked = [...portions].sort((a, b) => b.remainder - a.remainder);
++  for (const { share } of ranked.slice(0, leftover)) share.amount += 1;
++  return portions.map(({ share }) => share);
++}
++
+ export function defineExpense(ledger: Ledger, input: Record<string, unknown>, identity: Pick<Expense, 'id' | 'createdAt'>): Expense {
+   const payerId = groupMember(ledger, input.payerId);
+   if (!Array.isArray(input.participantIds) || !input.participantIds.length) {
+@@ -68,13 +120,12 @@ export function defineExpense(ledger: Ledger, input: Record<string, unknown>, id
+   if (participantIds.some((id, index) => participantIds[index - 1] === id)) {
+     throw new RuleError('invalid', 'Select each participant once.');
+   }
++  const percentages = input.percentages === undefined ? undefined : percentagesFor(participantIds, input.percentages);
+   const amount = amountWithRoom(input.amount, ledger.expenses);
+-  const size = participantIds.length;
+   return {
+     ...identity, description: label(input.description), payerId, participantIds, amount,
+-    shares: participantIds.map((memberId, index) => ({
+-      memberId, amount: Math.floor((amount + size - 1 - index) / size)
+-    }))
++    shares: percentages ? percentageShares(amount, percentages) : equalShares(amount, participantIds),
++    ...(percentages && { percentages })
+   };
+ }
+ 

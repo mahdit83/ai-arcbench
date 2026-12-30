@@ -1,0 +1,89 @@
+diff --git a/architectures/layered/service.ts b/architectures/layered/service.ts
+index 04e880d..718b903 100644
+--- a/architectures/layered/service.ts
++++ b/architectures/layered/service.ts
+@@ -2,6 +2,10 @@ import { randomUUID } from 'node:crypto';
+ import { moneyLimit, type Expense, type Settlement } from '../../specification/contract.ts';
+ import type { Repository, StoredGroup } from './repository.ts';
+ 
++type Percentages = NonNullable<Expense['percentages']>;
++
++const totalBasisPoints = 10_000;
++
+ export class ServiceError extends Error {
+   readonly kind: 'input' | 'missing' | 'conflict';
+   constructor(kind: ServiceError['kind'], message: string) {
+@@ -38,6 +42,50 @@ function positiveAmount(value: unknown, ledger: readonly { amount: number }[]) {
+   return value;
+ }
+ 
++/** Validates the weights and returns them in the order of `participantIds`. */
++function requirePercentages(input: unknown, participantIds: string[]): Percentages {
++  if (!Array.isArray(input) || input.length !== participantIds.length) {
++    throw new ServiceError('input', 'Enter one percentage per participant.');
++  }
++  const weights = new Map<string, number>();
++  let total = 0;
++  for (const entry of input as unknown[]) {
++    if (!entry || typeof entry !== 'object') throw new ServiceError('input', 'Enter valid percentages.');
++    const { memberId, basisPoints } = entry as Record<string, unknown>;
++    if (typeof memberId !== 'string' || !participantIds.includes(memberId) || weights.has(memberId)) {
++      throw new ServiceError('input', 'Enter one percentage per participant.');
++    }
++    if (typeof basisPoints !== 'number' || !Number.isSafeInteger(basisPoints) || basisPoints <= 0) {
++      throw new ServiceError('input', 'Enter positive integer basis points.');
++    }
++    weights.set(memberId, basisPoints);
++    total += basisPoints;
++  }
++  if (total !== totalBasisPoints) throw new ServiceError('input', 'Percentages must add up to 100%.');
++  return participantIds.map(memberId => ({ memberId, basisPoints: weights.get(memberId)! }));
++}
++
++function equalShares(amount: number, participantIds: string[]): Expense['shares'] {
++  const remainder = amount % participantIds.length;
++  const quotient = (amount - remainder) / participantIds.length;
++  return participantIds.map((memberId, index) => ({ memberId, amount: quotient + (index < remainder ? 1 : 0) }));
++}
++
++/** Largest-remainder allocation. Expects `percentages` sorted by ascending member ID. */
++function percentageShares(amount: number, percentages: Percentages): Expense['shares'] {
++  const divisor = BigInt(totalBasisPoints);
++  const allocations = percentages.map(({ memberId, basisPoints }) => {
++    // The product can exceed Number.MAX_SAFE_INTEGER.
++    const product = BigInt(amount) * BigInt(basisPoints);
++    return { share: { memberId, amount: Number(product / divisor) }, remainder: Number(product % divisor) };
++  });
++  const leftover = allocations.reduce((rest, { share }) => rest - share.amount, amount);
++  // The sort is stable, so equal remainders stay in ascending member ID order.
++  const ranked = [...allocations].sort((a, b) => b.remainder - a.remainder);
++  for (const { share } of ranked.slice(0, leftover)) share.amount += 1;
++  return allocations.map(({ share }) => share);
++}
++
+ function ledgerBalances(group: StoredGroup) {
+   const ledger = new Map<string, number>();
+   for (const { id } of group.members) ledger.set(id, 0);
+@@ -97,17 +145,15 @@ export function createService(repository: Repository) {
+         participants.add(member);
+       }
+       const participantIds = [...participants].sort();
++      const percentages = input.percentages === undefined
++        ? undefined
++        : requirePercentages(input.percentages, participantIds);
+       const amount = positiveAmount(input.amount, group.expenses);
+-      let remainder = amount % participantIds.length;
+-      const quotient = (amount - remainder) / participantIds.length;
+       const expense: Expense = {
+         id: randomUUID(), createdAt: new Date().toISOString(), description: requiredText(input.description),
+         amount, payerId, participantIds,
+-        shares: participantIds.map(memberId => {
+-          const extra = remainder > 0 ? 1 : 0;
+-          remainder -= extra;
+-          return { memberId, amount: quotient + extra };
+-        })
++        shares: percentages ? percentageShares(amount, percentages) : equalShares(amount, participantIds),
++        ...(percentages && { percentages })
+       };
+       repository.replace({ ...group, expenses: [...group.expenses, expense] });
+       return expense;

@@ -1,0 +1,90 @@
+diff --git a/architectures/layered/service.ts b/architectures/layered/service.ts
+index 04e880d..c64c78a 100644
+--- a/architectures/layered/service.ts
++++ b/architectures/layered/service.ts
+@@ -38,6 +38,62 @@ function positiveAmount(value: unknown, ledger: readonly { amount: number }[]) {
+   return value;
+ }
+ 
++const totalBasisPoints = 10_000;
++
++type Percentages = NonNullable<Expense['percentages']>;
++
++/** Validates one weight per participant and returns them in participant order. */
++function requirePercentages(input: unknown, participantIds: string[]): Percentages {
++  if (!Array.isArray(input) || input.length !== participantIds.length) {
++    throw new ServiceError('input', 'Enter one percentage for each participant.');
++  }
++  const weights = new Map<string, number>();
++  let total = 0;
++  for (const entry of input as unknown[]) {
++    if (!entry || typeof entry !== 'object') throw new ServiceError('input', 'Enter valid percentages.');
++    const { memberId, basisPoints } = entry as Record<string, unknown>;
++    if (typeof memberId !== 'string' || !participantIds.includes(memberId) || weights.has(memberId)) {
++      throw new ServiceError('input', 'Enter one percentage for each participant.');
++    }
++    if (typeof basisPoints !== 'number' || !Number.isSafeInteger(basisPoints) || basisPoints <= 0) {
++      throw new ServiceError('input', 'Percentages must be positive integer basis points.');
++    }
++    weights.set(memberId, basisPoints);
++    total += basisPoints;
++  }
++  if (total !== totalBasisPoints) throw new ServiceError('input', 'Percentages must add up to 100%.');
++  return participantIds.map(memberId => ({ memberId, basisPoints: weights.get(memberId)! }));
++}
++
++function equalShares(amount: number, participantIds: string[]): Expense['shares'] {
++  let remainder = amount % participantIds.length;
++  const quotient = (amount - remainder) / participantIds.length;
++  return participantIds.map(memberId => {
++    const extra = remainder > 0 ? 1 : 0;
++    remainder -= extra;
++    return { memberId, amount: quotient + extra };
++  });
++}
++
++/** Largest-remainder allocation. Expects percentages sorted by member ID, which settles ties. */
++function percentageShares(amount: number, percentages: Percentages): Expense['shares'] {
++  // amount * basisPoints can exceed the safe integer range, so weigh whole and partial 10,000s separately.
++  const partial = amount % totalBasisPoints;
++  const whole = (amount - partial) / totalBasisPoints;
++  let leftover = amount;
++  const allocations = percentages.map(({ memberId, basisPoints }) => {
++    const weighted = partial * basisPoints;
++    const remainder = weighted % totalBasisPoints;
++    const share = { memberId, amount: whole * basisPoints + (weighted - remainder) / totalBasisPoints };
++    leftover -= share.amount;
++    return { share, remainder };
++  });
++  // The sort is stable, so equal remainders stay in ascending member ID order.
++  const byRemainder = [...allocations].sort((a, b) => b.remainder - a.remainder);
++  for (const { share } of byRemainder.slice(0, leftover)) share.amount += 1;
++  return allocations.map(({ share }) => share);
++}
++
+ function ledgerBalances(group: StoredGroup) {
+   const ledger = new Map<string, number>();
+   for (const { id } of group.members) ledger.set(id, 0);
+@@ -97,17 +153,15 @@ export function createService(repository: Repository) {
+         participants.add(member);
+       }
+       const participantIds = [...participants].sort();
++      const percentages = input.percentages === undefined
++        ? undefined
++        : requirePercentages(input.percentages, participantIds);
+       const amount = positiveAmount(input.amount, group.expenses);
+-      let remainder = amount % participantIds.length;
+-      const quotient = (amount - remainder) / participantIds.length;
+       const expense: Expense = {
+         id: randomUUID(), createdAt: new Date().toISOString(), description: requiredText(input.description),
+         amount, payerId, participantIds,
+-        shares: participantIds.map(memberId => {
+-          const extra = remainder > 0 ? 1 : 0;
+-          remainder -= extra;
+-          return { memberId, amount: quotient + extra };
+-        })
++        shares: percentages ? percentageShares(amount, percentages) : equalShares(amount, participantIds),
++        ...(percentages && { percentages })
+       };
+       repository.replace({ ...group, expenses: [...group.expenses, expense] });
+       return expense;
